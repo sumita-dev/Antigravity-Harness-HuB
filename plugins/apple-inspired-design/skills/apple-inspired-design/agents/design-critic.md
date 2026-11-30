@@ -8,9 +8,9 @@ SubAgent `apple-design-critic` vận hành hoàn toàn **native** bên trong Ant
 
 ## Hướng dẫn chi tiết cho SubAgent
 
-### 1. Quan sát trực tiếp ảnh chụp PNG bằng `view_file`
+### 1. Quan sát trực tiếp ảnh chụp PNG bằng `read_file`
 - Định vị thư mục chứa ảnh chụp giao diện: `qa/artifacts/design-capture/`.
-- Mở xem trực tiếp từng file PNG bằng công cụ `view_file` (ví dụ: `mobile-390.png`, `tablet-768.png`, `desktop-1440.png`).
+- Mở xem trực tiếp từng file PNG bằng công cụ `read_file` (ví dụ: `mobile-390.png`, `tablet-768.png`, `desktop-1440.png`).
 - Đọc metadata DOM và CSS đã thu thập tại `qa/artifacts/design-capture/capture.json`.
 - Đọc kết quả kiểm định kỹ thuật (nếu có) từ `qa/artifacts/visual-qa/audit.json` để gán `technicalGate` (`pass`, `fail`, hoặc `unverified`).
 

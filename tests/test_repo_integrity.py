@@ -149,13 +149,14 @@ def test_plugin_manifest_valid():
 
 
 def test_skill_config_paths_exist():
-    """Mọi search path trong .agent/.agents phải trỏ tới thư mục có thật."""
-    for cfg in (REPO / ".agent/skills.json", REPO / ".agents/skills.json"):
-        assert cfg.exists(), f"Thiếu {cfg.relative_to(REPO)}"
-        data = json.loads(cfg.read_text(encoding="utf-8"))
-        for entry in data.get("entries", []):
-            path = entry.get("path", "")
-            assert (REPO / path).exists(), f"{cfg.relative_to(REPO)}: path chết '{path}'"
+    """Mọi search path trong .agents phải trỏ tới thư mục có thật và không còn thư mục legacy .agent/."""
+    assert not (REPO / ".agent").exists(), "Thư mục legacy .agent/ phải bị xóa để giữ .agents/ là nguồn sự thật duy nhất"
+    cfg = REPO / ".agents/skills.json"
+    assert cfg.exists(), f"Thiếu {cfg.relative_to(REPO)}"
+    data = json.loads(cfg.read_text(encoding="utf-8"))
+    for entry in data.get("entries", []):
+        path = entry.get("path", "")
+        assert (REPO / path).exists(), f"{cfg.relative_to(REPO)}: path chết '{path}'"
 
 
 def test_no_committed_secrets():
@@ -194,9 +195,18 @@ def test_requirements_declared():
 
 
 def test_all_skills_documented_in_gemini_md():
+    """Mọi skill (plugins/*/skills/* và .agents/skills/*) phải được ghi trong docs/skill-catalog.md và GEMINI.md phải trỏ tới catalog."""
     gem = (REPO / "GEMINI.md").read_text(encoding="utf-8")
-    missing = [s.name for s in _skill_dirs() if f"/{s.name}" not in gem]
-    assert not missing, f"Skill chưa được ghi trong GEMINI.md: {missing}"
+    assert "docs/skill-catalog.md" in gem, "GEMINI.md phải liên kết tới docs/skill-catalog.md"
+    catalog_path = REPO / "docs" / "skill-catalog.md"
+    assert catalog_path.is_file(), "Thiếu docs/skill-catalog.md"
+    catalog = catalog_path.read_text(encoding="utf-8")
+    all_skill_dirs = list(_skill_dirs())
+    agents_skills_dir = REPO / ".agents" / "skills"
+    if agents_skills_dir.is_dir():
+        all_skill_dirs.extend(sorted(p for p in agents_skills_dir.iterdir() if p.is_dir() and (p / "SKILL.md").is_file()))
+    missing = [s.name for s in all_skill_dirs if f"/{s.name}" not in catalog]
+    assert not missing, f"Skill chưa được ghi trong docs/skill-catalog.md: {missing}"
 
 
 def test_readme_not_claiming_stale_test_count():

@@ -73,8 +73,21 @@ def test_live_runner_branch_classification():
 # ==============================================================================
 
 
+def test_live_runner_fails_closed_without_allow_simulation(tmp_path: Path):
+    """Zero-Mock-in-Live: run_task() defaults to allow_simulation=False and fails closed."""
+    store = TrajectoryStore(path=tmp_path / "trajectories.jsonl")
+    runner = ADKLiveRunner(trajectory_store=store)
+
+    with pytest.raises(RuntimeError, match="LIVE_ADK_UNAVAILABLE"):
+        runner.run_task(
+            task_description="Xây dựng API thật",
+            branch="app",
+            task_id="task-fail-closed",
+        )
+
+
 def test_marketing_sequential_execution(tmp_path: Path):
-    """Verify Marketing workflow executes Web Researcher -> Creator -> Critic sequence."""
+    """Verify Marketing workflow executes Web Researcher -> Creator -> Critic sequence in explicit simulation mode."""
     store = TrajectoryStore(path=tmp_path / "trajectories.jsonl")
     runner = ADKLiveRunner(trajectory_store=store)
 
@@ -82,11 +95,13 @@ def test_marketing_sequential_execution(tmp_path: Path):
         task_description="Soạn kịch bản video review cổ phiếu",
         branch="marketing",
         task_id="task-mkt-001",
+        allow_simulation=True,
     )
 
     assert result["task_id"] == "task-mkt-001"
     assert result["branch"] == "marketing"
     assert result["workflow_type"] == "SequentialAgent"
+    assert result["execution_mode"] == "simulated"
     assert result["verdict"] == "APPROVE"
     assert result["critique_rounds"] == 1
     assert result["events_count"] >= 9
@@ -106,7 +121,7 @@ def test_marketing_sequential_execution(tmp_path: Path):
 
 
 def test_app_loop_execution_success(tmp_path: Path):
-    """Verify App workflow executes Maker -> Critic -> QA Auditor loop."""
+    """Verify App workflow executes Maker -> Critic -> QA Auditor loop in explicit simulation mode."""
     store = TrajectoryStore(path=tmp_path / "trajectories.jsonl")
     runner = ADKLiveRunner(trajectory_store=store)
 
@@ -114,11 +129,13 @@ def test_app_loop_execution_success(tmp_path: Path):
         task_description="Xây dựng API đăng nhập JWT",
         branch="app",
         task_id="task-app-001",
+        allow_simulation=True,
     )
 
     assert result["task_id"] == "task-app-001"
     assert result["branch"] == "app"
     assert result["workflow_type"] == "LoopAgent"
+    assert result["execution_mode"] == "simulated"
     assert result["verdict"] == "APPROVE"
     assert result["critique_rounds"] == 1
 
@@ -143,9 +160,11 @@ def test_app_loop_rejection_and_circuit_breaker(tmp_path: Path):
         task_id="task-app-reject",
         max_rounds=2,
         mock_verdict="REJECT",
+        allow_simulation=True,
     )
 
     assert result["task_id"] == "task-app-reject"
+    assert result["execution_mode"] == "simulated"
     assert result["verdict"] == "ESCALATE"
     assert result["critique_rounds"] == 2
 
@@ -172,6 +191,7 @@ def test_trajectory_persisted_on_disk(tmp_path: Path):
         task_description="Kiểm thử lưu vết vật lý",
         branch="marketing",
         task_id="disk-task-100",
+        allow_simulation=True,
     )
 
     # 1. Trajectory JSONL exists and contains valid record
@@ -267,27 +287,45 @@ def test_cli_visual_flag_json(capsys):
     assert "url" in data
 
 
-def test_cli_live_marketing_task(capsys):
-    """Verify 'python run_harness.py --task ... --live' runs via ADKLiveRunner."""
+def test_cli_live_without_simulate_fails_closed(capsys):
+    """Zero-Mock-in-Live: '--live' without '--simulate' fails closed with exit code 1."""
     exit_code = main([
         "--task", "Soạn kịch bản quảng cáo bất động sản",
         "--branch", "marketing",
         "--live",
+        "--json",
+    ])
+    captured = capsys.readouterr()
+
+    assert exit_code == 1
+    data = json.loads(captured.out)
+    assert "LIVE_ADK_UNAVAILABLE" in data["error"]
+    assert data["execution_mode"] == "unavailable"
+
+
+def test_cli_live_marketing_task(capsys):
+    """Verify 'python run_harness.py --task ... --live --simulate' runs explicit dry-run via ADKLiveRunner."""
+    exit_code = main([
+        "--task", "Soạn kịch bản quảng cáo bất động sản",
+        "--branch", "marketing",
+        "--live",
+        "--simulate",
     ])
     captured = capsys.readouterr()
 
     assert exit_code == 0
-    assert "Live ADK Task Finished" in captured.out
+    assert "Live ADK Task Finished [simulated]" in captured.out
     assert "SequentialAgent" in captured.out
     assert "VERDICT: APPROVE" in captured.out or "Verdict: APPROVE" in captured.out
 
 
 def test_cli_live_app_task_json(capsys):
-    """Verify 'python run_harness.py --task ... --live --json' outputs structured JSON."""
+    """Verify 'python run_harness.py --task ... --live --simulate --json' outputs structured JSON with simulated mode."""
     exit_code = main([
         "--task", "Thiết kế component Button UI",
         "--branch", "app",
         "--live",
+        "--simulate",
         "--json",
     ])
     captured = capsys.readouterr()
@@ -296,23 +334,25 @@ def test_cli_live_app_task_json(capsys):
     data = json.loads(captured.out)
     assert data["branch"] == "app"
     assert data["workflow_type"] == "LoopAgent"
+    assert data["execution_mode"] == "simulated"
     assert data["verdict"] == "APPROVE"
     assert "task_id" in data
     assert "events_count" in data
 
 
 def test_cli_live_with_visual(capsys):
-    """Verify 'python run_harness.py --task ... --live --visual' attaches dashboard command."""
+    """Verify 'python run_harness.py --task ... --live --simulate --visual' attaches dashboard command."""
     exit_code = main([
         "--task", "Build payment checkout page",
         "--branch", "app",
         "--live",
+        "--simulate",
         "--visual",
     ])
     captured = capsys.readouterr()
 
     assert exit_code == 0
-    assert "Live ADK Task Finished" in captured.out
+    assert "Live ADK Task Finished [simulated]" in captured.out
     assert "Visual Dashboard:" in captured.out
 
 

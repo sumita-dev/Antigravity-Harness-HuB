@@ -27,6 +27,25 @@ CATEGORIES = {
     "STAGNATION",
 }
 
+# Stopwords tiếng Việt & tiếng Anh phổ biến (loại bỏ khi chấm điểm tương đồng)
+STOPWORDS = frozenset({
+    # Vietnamese (accented & unaccented)
+    "cho", "cua", "của", "voi", "với", "trong", "la", "là", "va", "và",
+    "mot", "một", "cac", "các", "nay", "này", "khi", "nhu", "như", "den", "đến",
+    "tu", "từ", "ve", "về", "de", "để", "ra", "vao", "vào", "khong", "không",
+    "duoc", "được", "ban", "bạn", "anh", "em", "sep", "sếp", "giup", "giúp",
+    "toi", "tôi", "hay", "hãy", "neu", "nếu", "thi", "thì", "da", "đã",
+    "se", "sẽ", "dang", "đang", "bi", "bị", "tai", "tại", "qua", "nhung", "nhưng",
+    "hoac", "hoặc", "nhieu", "nhiều", "het", "hết", "cai", "cái", "nay", "kia",
+    "co", "có", "lam", "làm", "xem", "can", "cần", "phai", "phải",
+    # English
+    "the", "and", "for", "with", "from", "that", "this", "are", "was", "were",
+    "not", "can", "all", "has", "have", "had", "but", "you", "your", "our",
+    "into", "onto", "about", "after", "before", "when", "where", "which", "what",
+    "how", "will", "should", "would", "could", "there", "their", "them", "then",
+    "than", "its", "out", "use", "using", "make", "task", "work",
+})
+
 
 def strip_vietnamese_accents(text: str) -> str:
     """Loại bỏ dấu tiếng Việt để hỗ trợ tìm kiếm không dấu."""
@@ -240,16 +259,25 @@ class LearningHarvester:
             self._save_patterns()
         return pattern
 
-    def retrieve_relevant_patterns(self, task_description: str, branch: str = None) -> list:
-        """Tìm pattern liên quan bằng chuẩn hóa từ khóa Việt/Anh, loại bỏ dấu câu và chấm điểm đa chiều."""
+    def retrieve_relevant_patterns(
+        self,
+        task_description: str,
+        branch: str = None,
+        min_score: int = 4,
+        top_k: int = 5,
+    ) -> list:
+        """Tìm pattern liên quan bằng chuẩn hóa từ khóa Việt/Anh, lọc stopwords, ngưỡng min_score và giới hạn top_k."""
         if not task_description:
             return []
 
         q_info = tokenize_and_normalize(task_description)
-        q_words = q_info["raw_words"]
-        q_unacc_words = q_info["unaccented_words"]
+        q_words = {w for w in q_info["raw_words"] if w not in STOPWORDS}
+        q_unacc_words = {w for w in q_info["unaccented_words"] if w not in STOPWORDS}
         q_text = q_info["clean_text"]
         q_unacc = q_info["clean_unaccented"]
+
+        if not q_words and not q_unacc_words:
+            return []
 
         scored = []
         for p in self.patterns:
@@ -265,14 +293,17 @@ class LearningHarvester:
             p_info = tokenize_and_normalize(full_p_text)
             p_desc_info = tokenize_and_normalize(desc)
 
+            p_raw_words = {w for w in p_info["raw_words"] if w not in STOPWORDS}
+            p_unacc_words = {w for w in p_info["unaccented_words"] if w not in STOPWORDS}
+
             score = 0
 
-            # 1. Trùng khớp từ có dấu
-            exact_matches = q_words & p_info["raw_words"]
+            # 1. Trùng khớp từ có dấu (đã loại stopwords)
+            exact_matches = q_words & p_raw_words
             score += len(exact_matches) * 3
 
             # 2. Trùng khớp từ không dấu (cho phép người dùng gõ không dấu hoặc biến thể)
-            unacc_matches = q_unacc_words & p_info["unaccented_words"]
+            unacc_matches = q_unacc_words & p_unacc_words
             score += len(unacc_matches) * 2
 
             # 3. Trùng khớp cụm từ trong description
@@ -289,11 +320,11 @@ class LearningHarvester:
             if category and (category in q_text or category in q_unacc):
                 score += 4
 
-            if score > 0:
+            if score >= min_score:
                 scored.append((score, p))
 
         scored.sort(key=lambda x: x[0], reverse=True)
-        return [p for _, p in scored]
+        return [p for _, p in scored[:max(1, top_k)]]
 
     @classmethod
     def format_patterns_for_prompt(cls, patterns: list) -> str:

@@ -22,10 +22,17 @@ def test_registry_has_all_native_roles_and_two_reject_threshold():
 
 def test_config_preserves_models_and_has_complete_role_metadata():
     config = json.loads(read("configs/harness_config.json"))
-    assert config["models"] == {"pro": "Gemini 3.1 Pro", "flash": "Gemini 3.8 Flash"}
+    assert config["models"] == {
+        "inherit": "inherit",
+        "pro": "pro",
+        "flash": "flash",
+        "flash_lite": "flash_lite",
+    }
     assert config["limits"]["max_critique_rounds"] == 2
-    for role in ("architect", "design_reviewer", "builder", "qa_auditor", "web_researcher", "creator", "compliance_critic"):
+    for role in ("architect", "design_reviewer", "builder", "code_critic", "qa_auditor", "web_researcher", "creator", "compliance_critic", "content_critic", "apple_design_critic", "e2e_critic"):
         assert config["roles"][role] in config["models"]
+    for critic in ("design_reviewer", "code_critic", "compliance_critic", "content_critic", "apple_design_critic", "e2e_critic"):
+        assert config["roles"][critic] == "inherit"
 
 
 def test_generic_design_rubric_does_not_impose_task_board_stack():

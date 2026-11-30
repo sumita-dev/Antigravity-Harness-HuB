@@ -1,9 +1,6 @@
 ---
 name: video-normalizer
-description: >-
-  Chuẩn hóa video dọc 9:16: xóa watermark góc dưới bên phải bằng FFmpeg delogo
-  linh hoạt (hỗ trợ preview khung vùng xóa và xử lý hàng loạt) và ghi đè toàn bộ
-  metadata + thông số stream theo chuẩn thiết bị Google Pixel 4 XL.
+description: 'Chuẩn hóa video dọc 9:16: xóa watermark góc dưới phải bằng FFmpeg delogo (có preview & batch) và ghi đè metadata/stream chuẩn Google Pixel 4 XL.'
 ---
 
 # Video Normalizer (9:16 Watermark Removal + Google Pixel 4 XL Metadata)

@@ -200,10 +200,13 @@ def test_harvest_code_error_and_fix(tmp_path: Path, capsys: pytest.CaptureFixtur
     out = capsys.readouterr().out.strip()
     assert json.loads(out) == {}
 
-    # Verify JSON persistence
-    json_path = config_dir / "global_code_patterns.json"
-    assert json_path.exists(), "global_code_patterns.json should be created"
-    data = json.loads(json_path.read_text(encoding="utf-8"))
+    # Verify staging JSON persistence (default mode MUST NOT auto-write rules/learned_code_rules.md)
+    staging_path = config_dir / "global_code_patterns.staging.json"
+    assert staging_path.exists(), "global_code_patterns.staging.json should be created"
+    assert not (config_dir / "rules" / "learned_code_rules.md").exists(), (
+        "Default mode must NOT auto-write rules/learned_code_rules.md"
+    )
+    data = json.loads(staging_path.read_text(encoding="utf-8"))
     assert data["total"] == 1
     pattern = data["patterns"][0]
     assert pattern["error_type"] == "AssertionError"
@@ -213,10 +216,27 @@ def test_harvest_code_error_and_fix(tmp_path: Path, capsys: pytest.CaptureFixtur
     assert pattern["occurrences"] == 1
     assert pattern["conversation_id"] == "conv-test-123"
 
-    # Verify Markdown persistence
+    # Re-running Stop hook on the same conversation MUST NOT re-harvest or inflate occurrences
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+    monkeypatch.setattr(sys, "argv", ["auto_harvest_global.py"])
+    main()
+    capsys.readouterr()
+    data_after_replay = json.loads(staging_path.read_text(encoding="utf-8"))
+    assert data_after_replay["patterns"][0]["occurrences"] == 1
+
+    # Explicit --promote renders global_code_patterns.json and rules/learned_code_rules.md (<= 12,000 bytes)
+    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+    monkeypatch.setattr(sys, "argv", ["auto_harvest_global.py", "--promote"])
+    main()
+    capsys.readouterr()
+
+    json_path = config_dir / "global_code_patterns.json"
+    assert json_path.exists(), "global_code_patterns.json should be created on --promote"
     md_path = config_dir / "rules" / "learned_code_rules.md"
-    assert md_path.exists(), "learned_code_rules.md should be created"
-    md_content = md_path.read_text(encoding="utf-8")
+    assert md_path.exists(), "learned_code_rules.md should be created on --promote"
+    md_bytes = md_path.read_bytes()
+    assert len(md_bytes) <= 12_000
+    md_content = md_bytes.decode("utf-8")
     assert "[AssertionError]" in md_content
     assert "assert 10 == 15" in md_content
     assert "Fix calculation return value to 15" in md_content
@@ -307,7 +327,7 @@ def test_deduplication_and_occurrences(tmp_path: Path) -> None:
     }
     save_patterns(config_dir, [pat2])
 
-    data = json.loads((config_dir / "global_code_patterns.json").read_text(encoding="utf-8"))
+    data = json.loads((config_dir / "global_code_patterns.staging.json").read_text(encoding="utf-8"))
     assert data["total"] == 1
     assert data["patterns"][0]["occurrences"] == 2
     assert "a.py" in data["patterns"][0]["files_modified"]
@@ -333,7 +353,7 @@ def test_max_patterns_capping(tmp_path: Path) -> None:
     ]
     save_patterns(config_dir, patterns, max_patterns=3)
 
-    data = json.loads((config_dir / "global_code_patterns.json").read_text(encoding="utf-8"))
+    data = json.loads((config_dir / "global_code_patterns.staging.json").read_text(encoding="utf-8"))
     assert data["total"] == 3
     # Items with highest occurrences should be kept
     types_kept = [p["error_type"] for p in data["patterns"]]
@@ -429,7 +449,9 @@ def test_triad_lesson_schema_in_harvest_and_render(tmp_path: Path) -> None:
     _write_jsonl(t_file, steps)
     config_dir = tmp_path / "cfg"
 
-    patterns = harvest_from_transcript(t_file, conversation_id="conv-triad-1", config_dir=config_dir)
+    patterns = harvest_from_transcript(
+        t_file, conversation_id="conv-triad-1", config_dir=config_dir, promote=True
+    )
     assert len(patterns) == 1
     pat = patterns[0]
     assert has_valid_triad_schema(pat) is True
@@ -529,3 +551,59 @@ def test_render_rules_markdown_backward_compat_legacy_records(tmp_path: Path) ->
     assert "**Cue:**" not in content
     assert "**Lesson:**" not in content
     assert "**Evidence:**" not in content
+
+
+def test_p0_anti_poisoning_filters_system_msg_reports_drive_paths_and_caps_markdown(tmp_path: Path) -> None:
+    """P0 Component 0A: Skip SYSTEM_MESSAGE, exclude scratch/brain/*.md fixes, reject raw drive/repo paths, cap md <= 12KB."""
+    assert is_workspace_specific("Error at D:\\VTN-BrowserPC\\app.py") is True
+    assert is_workspace_specific("Secondbrain vault sync failed") is True
+    assert is_workspace_specific("AntiGravity harness path") is True
+    assert is_workspace_specific("<SYSTEM_MESSAGE> internal") is True
+
+    steps = [
+        {"step_index": 1, "type": "SYSTEM_MESSAGE", "content": "ValueError: Fake system error"},
+        {
+            "step_index": 2,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"name": "run_command", "args": {"CommandLine": '"pytest -q"'}}],
+        },
+        {
+            "step_index": 3,
+            "type": "GENERIC",
+            "status": "ERROR",
+            "content": "The command exited with code 1.\nRuntimeError: Bad report",
+        },
+        {
+            "step_index": 4,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [
+                {"name": "write_file", "args": {"Path": '"scratch/report.md"', "Description": '"Write report"'}}
+            ],
+        },
+        {
+            "step_index": 5,
+            "type": "PLANNER_RESPONSE",
+            "tool_calls": [{"name": "run_command", "args": {"CommandLine": '"pytest -q"'}}],
+        },
+        {"step_index": 6, "type": "GENERIC", "status": "DONE", "content": "The command exited with code 0."},
+    ]
+    assert harvest_patterns_from_steps(steps, conversation_id="conv-poison") == []
+
+    # Verify markdown byte cap <= 12,000 bytes even with 60 large patterns
+    big_patterns = [
+        {
+            "id": f"p_{i}",
+            "error_type": f"ErrType{i}",
+            "cause": "x" * 180,
+            "fix": "y" * 180,
+            "command": "pytest -q",
+            "files_modified": ["src/mod.py"],
+            "occurrences": 1,
+            "timestamp": "2026-11-30T00:00:00Z",
+            "conversation_id": "c-cap",
+        }
+        for i in range(60)
+    ]
+    capped_md = tmp_path / "capped_rules.md"
+    render_rules_markdown(capped_md, big_patterns)
+    assert len(capped_md.read_bytes()) <= 12_000

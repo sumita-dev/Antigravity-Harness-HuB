@@ -62,6 +62,10 @@ function Merge-Defaults([hashtable]$Existing, [hashtable]$Defaults) {
     }
 }
 
+function Get-BytesHash([byte[]]$Bytes) {
+    return [BitConverter]::ToString($script:sha256Provider.ComputeHash($Bytes)).Replace("-", "").ToLowerInvariant()
+}
+
 function Get-ContentHash([string]$Path) {
     $stream = [IO.File]::OpenRead($Path)
     try {
@@ -98,7 +102,7 @@ if ((Test-Path -LiteralPath $targetDir) -and -not (Test-Path -LiteralPath $targe
     throw "TargetDirectory must be a directory"
 }
 
-$directoryNames = @("plugins", "harness", "configs", "agents", "rubrics", "scripts", ".agent", ".agents", "docs", "tests")
+$directoryNames = @("plugins", "harness", "configs", "agents", "rubrics", "scripts", "workflows", ".agents", "docs", "tests")
 $fileNames = @("AGENTS.md", "GEMINI.md", "requirements.txt", ".env.example", "run_harness.py", "README.md", ".gitignore")
 foreach ($name in $directoryNames) {
     $packagedSource = [IO.Path]::GetFullPath((Join-Path $repoRoot $name)).TrimEnd($separator)
@@ -109,6 +113,7 @@ foreach ($name in $directoryNames) {
 }
 # Inventory the source files and validate every target before changing the profile.
 $sourceFiles = @{}
+$generatedBytes = @{}
 foreach ($name in $directoryNames) {
     $sourceFiles += Get-RelativeFileMap (Join-Path $repoRoot $name) $name
 }
@@ -116,8 +121,18 @@ foreach ($name in $fileNames) {
     $source = Join-Path $repoRoot $name
     if (Test-Path -LiteralPath $source -PathType Leaf) { $sourceFiles[$name] = $source }
 }
-$hooksSource = Join-Path $repoRoot ".agent\hooks.json"
-if (Test-Path -LiteralPath $hooksSource -PathType Leaf) { $sourceFiles["hooks.json"] = $hooksSource }
+$hooksSource = Join-Path $repoRoot ".agents\hooks.json"
+if (Test-Path -LiteralPath $hooksSource -PathType Leaf) {
+    $targetScriptsPosix = ([IO.Path]::GetFullPath((Join-Path $targetDir "scripts"))).Replace('\', '/').TrimEnd('/')
+    $hooksRaw = [IO.File]::ReadAllText($hooksSource, [Text.UTF8Encoding]::new($false))
+    $hooksRendered = [regex]::Replace(
+        $hooksRaw,
+        'python (?:\.\./)?scripts/([A-Za-z0-9_.\-/]+\.py)',
+        { param($m) 'python \"' + $targetScriptsPosix + '/' + $m.Groups[1].Value + '\"' }
+    )
+    $generatedBytes["hooks.json"] = [Text.UTF8Encoding]::new($false).GetBytes($hooksRendered)
+    $sourceFiles["hooks.json"] = $hooksSource
+}
 $manifestPath = Join-Path $targetDir ".harness-hub-managed.json"
 $previousManifest = @{ schemaVersion = 1; files = @{} }
 if (Test-Path -LiteralPath $manifestPath) {
@@ -135,7 +150,7 @@ foreach ($relative in $sourceFiles.Keys) {
     $destination = Join-Path $targetDir ($relative.Replace('/', [string]$separator))
     Assert-TargetChild $destination
     if (Test-Path -LiteralPath $destination -PathType Container) { throw "File/directory conflict: $relative" }
-    $sourceHash = Get-ContentHash $sourceFiles[$relative]
+    $sourceHash = if ($generatedBytes.ContainsKey($relative)) { Get-BytesHash $generatedBytes[$relative] } else { Get-ContentHash $sourceFiles[$relative] }
     $sourceHashes[$relative] = $sourceHash
     $unownedIdentical = $false
     if (Test-Path -LiteralPath $destination -PathType Leaf) {
@@ -188,7 +203,11 @@ try {
     foreach ($relative in $sourceFiles.Keys) {
         $staged = Join-Path $stageFilesRoot ($relative.Replace('/', [string]$separator))
         [void][IO.Directory]::CreateDirectory((Split-Path -Parent $staged))
-        [IO.File]::Copy($sourceFiles[$relative], $staged, $true)
+        if ($generatedBytes.ContainsKey($relative)) {
+            [IO.File]::WriteAllBytes($staged, $generatedBytes[$relative])
+        } else {
+            [IO.File]::Copy($sourceFiles[$relative], $staged, $true)
+        }
     }
     $manifestStaged = Join-Path $stageRoot "manifest.json"
     [IO.File]::WriteAllText($manifestStaged, $newManifest, [Text.UTF8Encoding]::new($false))

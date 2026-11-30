@@ -1,6 +1,6 @@
 ---
 name: gemini-sdk
-description: "Chuẩn hóa lập trình Google GenAI SDK (google-genai cho Python và @google/genai cho TypeScript) cùng framework Google ADK. Hướng dẫn Builder cấu hình client, gọi model, structured JSON schema, function calling, multimodal, WorkflowAgent và Agentic Evals."
+description: Chuẩn hóa lập trình Google GenAI SDK (google-genai Python, @google/genai TS) và Google ADK trong workspace. Tra cứu API/model Gemini mới nhất ưu tiên gemini-api-dev.
 ---
 
 # Google GenAI SDK Standardization Guide

@@ -1,23 +1,25 @@
 {
   "models": {
-    "pro": "Gemini 3.1 Pro",
-    "flash": "Gemini 3.8 Flash"
+    "inherit": "inherit",
+    "pro": "pro",
+    "flash": "flash",
+    "flash_lite": "flash_lite"
   },
   "roles": {
     "architect": "pro",
-    "design_reviewer": "pro",
+    "design_reviewer": "inherit",
     "builder": "pro",
-    "code_critic": "pro",
+    "code_critic": "inherit",
     "qa_auditor": "flash",
     "web_researcher": "pro",
     "creator": "pro",
     "builder_creator": "pro",
     "qa": "flash",
-    "compliance_critic": "pro",
-    "content_critic": "pro",
-    "apple_design_critic": "flash",
+    "compliance_critic": "inherit",
+    "content_critic": "inherit",
+    "apple_design_critic": "inherit",
     "e2e_engineer": "pro",
-    "e2e_critic": "pro"
+    "e2e_critic": "inherit"
   },
   "limits": {
     "max_critique_rounds": 2,
@@ -60,7 +62,8 @@
         "ypp",
         "youtube policy",
         "safe script rewrite",
-        "audit script",
+        "audit youtube script",
+        "kiểm duyệt kịch bản youtube",
         "kiểm tra vi phạm kịch bản",
         "kiểm tra chính sách kịch bản",
         "kiểm tra gậy"
@@ -216,7 +219,8 @@
         "content seo",
         "featured snippet",
         "aeo",
-        "geo",
+        "geo seo",
+        "tối ưu geo",
         "answer engine optimization",
         "generative engine optimization",
         "schema faq",
@@ -326,8 +330,6 @@
       "branch": "marketing",
       "keywords": [
         "meta-ad-scout",
-        "meta ads",
-        "facebook ads",
         "thư viện quảng cáo",
         "meta ad scout",
         "ad library",
@@ -567,7 +569,11 @@
     "why": {
       "branch": "app",
       "keywords": [
-        "why",
+        "/why",
+        "why was",
+        "tại sao thiết kế",
+        "khảo cổ kiến trúc",
+        "lịch sử quyết định",
         "tại sao đoạn code tồn tại",
         "nguồn gốc thiết kế kiến trúc",
         "khảo cổ học kiến trúc",
@@ -748,6 +754,7 @@
       "keywords": [
         "database-migrations",
         "database migrations",
+        "database migration",
         "migration database",
         "schema change",
         "zero-downtime",
@@ -927,7 +934,7 @@
       "keywords": [
         "subagent-driven-development",
         "subagent driven development",
-        "sdd",
+        "subagent driven",
         "phát triển theo subagent",
         "subagent task loop",
         "progress ledger",
@@ -1129,7 +1136,8 @@
         "jobs-launch",
         "brand manifesto",
         "product launch keynote",
-        "keynote",
+        "jobsian keynote",
+        "keynote ra mắt sản phẩm",
         "định vị thương hiệu steve jobs",
         "kịch bản ra mắt sản phẩm",
         "manila envelope moment",
@@ -1230,7 +1238,9 @@
     "model_selection": "configured_tier",
     "note": "Preferences only; native runtime capabilities require observed evidence."
   },
-  "skill_direct_only": [],
+  "skill_direct_only": [
+    "universal-quality-gate"
+  ],
   "skill_composition": {
     "max_skills": 8,
     "max_chars": 72000,

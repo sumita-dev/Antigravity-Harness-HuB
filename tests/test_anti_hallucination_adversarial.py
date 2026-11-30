@@ -382,8 +382,7 @@ def test_tc_adv_16_hard_escalation_freeze_on_exhausted_retries(tmp_path: Path):
     res_t = evaluate_transcript(transcript)
     assert res_t["decision"] == "continue"
     assert "[ESCALATED_HARD_STOP]" in res_t["reason"]
-    assert "system_instruction" in res_t
-    assert "[ESCALATED_HARD_STOP]" in res_t["system_instruction"]
+    assert "system_instruction" not in res_t
 
     res_cli = _run_hook_cli(payload)
     assert res_cli["decision"] == "continue"

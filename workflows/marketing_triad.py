@@ -15,6 +15,7 @@ Invoked via Antigravity `run_workflow` tool:
 
 Conventions (per `run-workflow/SKILL.md` and `docs/marketing-workflow-guide.md`):
 - Uses `phase()`, `agent(prompt, schema, role, type_name, workspace, model)`, `log()`, and `args`.
+- Compliance Critic runs in read-only sandbox (`type_name="research"`, `model="inherit"`).
 - Enforces 4-pillar Compliance Critique (`source_accuracy`, `policy`, `integrity`, `task_quality`).
 - Deterministic Circuit Breaker: `max_critique_rounds=2`.
 """
@@ -28,6 +29,18 @@ DOSSIER_SCHEMA: Dict[str, Any] = {
     "type": "object",
     "properties": {
         "dossier_sha256": {"type": "string"},
+        "sources": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string"},
+                    "reference": {"type": "string"},
+                    "retrieved_at": {"type": "string"},
+                },
+                "required": ["id", "reference"],
+            },
+        },
         "claims": {
             "type": "array",
             "items": {
@@ -37,9 +50,15 @@ DOSSIER_SCHEMA: Dict[str, Any] = {
                     "statement": {"type": "string"},
                     "source_url": {"type": "string"},
                     "verified": {"type": "boolean"},
+                    "units": {"type": "string"},
+                    "timeframe": {"type": "string"},
                 },
                 "required": ["claim_id", "statement", "source_url", "verified"],
             },
+        },
+        "limitations": {
+            "type": "array",
+            "items": {"type": "string"},
         },
         "policy_risks": {
             "type": "array",
@@ -83,6 +102,18 @@ MARKETING_CRITIQUE_SCHEMA: Dict[str, Any] = {
             },
             "required": ["source_accuracy", "policy", "integrity", "task_quality"],
         },
+        "claim_checks": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "claim_id": {"type": "string"},
+                    "status": {"type": "string", "enum": ["PASS", "FAIL"]},
+                    "evidence": {"type": "string"},
+                },
+                "required": ["claim_id", "status"],
+            },
+        },
         "findings": {
             "type": "array",
             "items": {"type": "string"},
@@ -110,10 +141,12 @@ async def run_marketing_triad(workflow_args: Dict[str, Any]) -> Dict[str, Any]:
     # 1. Web Researcher -> Dossier
     phase("Web Research (Dossier)")
     research_prompt = (
+        "# FIXED PREFIX: SYSTEM INVARIANTS & ROLE SPECIFICATION\n"
         "Role: Web Researcher.\n"
-        "Invariants: Gather verified facts with source URLs, assign claim_ids, "
+        "Invariants: Gather verified facts with source URLs, assign claim_ids, include units/timeframe/limitations, "
         "and flag YPP/EDSA/Meta policy risks. Never invent sources.\n"
         f"Mode: {mode}\n\n"
+        "# VARIABLE TASK BRIEF:\n"
         f"Task:\n{task}"
     )
     dossier = await agent(
@@ -130,14 +163,17 @@ async def run_marketing_triad(workflow_args: Dict[str, Any]) -> Dict[str, Any]:
         phase("Compliance Critique (Research-Only)")
         res_critique = await agent(
             prompt=(
-                "Role: Compliance Critic (Research-Only Mode).\n"
-                "Audit the research dossier across source_accuracy, policy, integrity, and task_quality.\n\n"
+                "# FIXED PREFIX: SYSTEM INVARIANTS & ROLE SPECIFICATION\n"
+                "Role: Compliance Critic (Research-Only Read-Only Mode).\n"
+                "Audit the research dossier across source_accuracy, policy, integrity, and task_quality. "
+                "Do NOT modify files.\n\n"
+                "# VARIABLE TASK BRIEF:\n"
                 f"Task:\n{task}\n\n"
                 f"Dossier:\n{json.dumps(dossier, ensure_ascii=False)}"
             ),
             schema=MARKETING_CRITIQUE_SCHEMA,
             role="Compliance Critic (Research)",
-            type_name="self",
+            type_name="research",
             workspace="inherit",
             model="inherit",
         )
@@ -157,25 +193,29 @@ async def run_marketing_triad(workflow_args: Dict[str, Any]) -> Dict[str, Any]:
         model="inherit",
     )
     creator_prompt = (
+        "# FIXED PREFIX: SYSTEM INVARIANTS & ROLE SPECIFICATION\n"
         "Role: Content Creator (Maker).\n"
         "Invariants: Draft or revise content strictly grounded in the Research Dossier. "
         "Map every factual claim to a valid claim_id from the dossier.\n"
         f"Mode: {mode}\n\n"
+        "# VARIABLE TASK BRIEF:\n"
         f"Task:\n{task}\n\n"
         f"Dossier:\n{json.dumps(dossier, ensure_ascii=False)}"
     )
     draft = await creator(creator_prompt, schema=CREATOR_DRAFT_SCHEMA)
     log(f"Creator draft ready, mapped_claim_ids={draft.get('mapped_claim_ids', [])}")
 
-    # 3. Compliance Critic loop (max_critique_rounds = 2)
+    # 3. Compliance Critic loop (read-only research sandbox, max_critique_rounds = 2)
     critique: Dict[str, Any] = {}
     for round_idx in range(1, max_critique_rounds + 1):
         phase(f"Compliance Critique (Round {round_idx}/{max_critique_rounds})")
         critic_prompt = (
-            "Role: Compliance Critic (Independent Reviewer).\n"
+            "# FIXED PREFIX: SYSTEM INVARIANTS & ROLE SPECIFICATION\n"
+            "Role: Compliance Critic (Independent Read-Only Reviewer).\n"
             "Audit the Creator draft against the Dossier across all 4 pillars: "
-            "source_accuracy, policy, integrity, task_quality.\n"
+            "source_accuracy, policy, integrity, task_quality. Do NOT modify files. "
             "If REJECT, provide non-empty actionable findings.\n\n"
+            "# VARIABLE TASK BRIEF:\n"
             f"Task:\n{task}\n\n"
             f"Dossier:\n{json.dumps(dossier, ensure_ascii=False)}\n\n"
             f"Draft:\n{json.dumps(draft, ensure_ascii=False)}"
@@ -184,7 +224,7 @@ async def run_marketing_triad(workflow_args: Dict[str, Any]) -> Dict[str, Any]:
             prompt=critic_prompt,
             schema=MARKETING_CRITIQUE_SCHEMA,
             role=f"Compliance Critic (R{round_idx})",
-            type_name="self",
+            type_name="research",
             workspace="inherit",
             model="inherit",
         )
@@ -215,8 +255,10 @@ async def run_marketing_triad(workflow_args: Dict[str, Any]) -> Dict[str, Any]:
 
         phase(f"Creator Revision (Round {round_idx})")
         rev_prompt = (
+            "# FIXED PREFIX: SYSTEM INVARIANTS & ROLE SPECIFICATION\n"
             "Role: Content Creator (Maker) — Revision.\n"
             "Fix every finding raised by Compliance Critic while keeping all claims grounded in the Dossier.\n\n"
+            "# VARIABLE TASK BRIEF:\n"
             f"Dossier:\n{json.dumps(dossier, ensure_ascii=False)}\n\n"
             f"Previous Draft:\n{json.dumps(draft, ensure_ascii=False)}\n\n"
             f"Critic Findings:\n{json.dumps(critique, ensure_ascii=False)}"

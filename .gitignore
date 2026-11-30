@@ -14,6 +14,7 @@ pytest-cache-files*
 
 # Dữ liệu runtime của harness (chỉ sinh khi chạy, không commit)
 .brain/
+.agents/.state/
 .harness-upgrade-backups/
 
 # GitNexus local index cache

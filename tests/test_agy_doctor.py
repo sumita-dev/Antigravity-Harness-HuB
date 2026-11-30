@@ -354,16 +354,35 @@ def test_pillar_3_checkpoint_resets_telemetry_and_separates_tool_steps(tmp_path,
     item = next(it for it in p3.items if it.name == "active_transcript_telemetry")
     assert item.status == "OPTIMAL"
     assert "Transcript GREEN" in item.message
-    assert "5 turns" in (item.metric or "")
+    assert "5 user_turns" in (item.metric or "")
     assert "(post-checkpoint)" in (item.metric or "")
 
-    # (b) active_prompt_tokens > 200_000 sau checkpoint kích hoạt ATTENTION (Transcript RED)
+    # (b) active_prompt_tokens > 350_000 sau checkpoint kích hoạt OBSERVE (Transcript YELLOW)
+    post_cp_yellow_tokens = post_cp + [
+        {
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "input_tokens": 60_000,
+            "cache_read_tokens": 300_000,
+        }
+    ]
+    transcript_file.write_text(
+        "\n".join(json.dumps(l) for l in (pre_cp + checkpoint_step + post_cp_yellow_tokens)) + "\n",
+        encoding="utf-8",
+    )
+    p3_yellow_tokens = doctor.audit_pillar_3_context_telemetry()
+    item_yellow_tokens = next(it for it in p3_yellow_tokens.items if it.name == "active_transcript_telemetry")
+    assert item_yellow_tokens.status == "OBSERVE"
+    assert "Transcript YELLOW" in item_yellow_tokens.message
+    assert "360,000 tokens" in (item_yellow_tokens.metric or "")
+
+    # (c) active_prompt_tokens >= 550_000 sau checkpoint kích hoạt ATTENTION (Transcript RED)
     post_cp_high_tokens = post_cp + [
         {
             "source": "MODEL",
             "type": "PLANNER_RESPONSE",
-            "input_tokens": 55_000,
-            "cache_read_tokens": 160_000,
+            "input_tokens": 155_000,
+            "cache_read_tokens": 400_000,
         }
     ]
     transcript_file.write_text(
@@ -374,7 +393,39 @@ def test_pillar_3_checkpoint_resets_telemetry_and_separates_tool_steps(tmp_path,
     item_tokens = next(it for it in p3_tokens.items if it.name == "active_transcript_telemetry")
     assert item_tokens.status == "ATTENTION"
     assert "Transcript RED" in item_tokens.message
-    assert "215,000 tokens" in (item_tokens.metric or "")
+    assert "555,000 tokens" in (item_tokens.metric or "")
+
+
+def test_pillar_3_stale_session_and_subagent_detection(tmp_path, monkeypatch):
+    """Kiểm tra hạ mức cảnh báo phiên cũ (stale session) và gắn nhãn [subagent] khi 0 user_turns."""
+    _setup_clean_repo(tmp_path)
+    transcript_file = tmp_path / "transcript.jsonl"
+    monkeypatch.setenv("ANTIGRAVITY_TRANSCRIPT", str(transcript_file))
+    doctor = AntigravityDoctor(repo_dir=tmp_path)
+
+    # 1. Transcript chỉ có MODEL steps (0 user_turns) và vượt ngưỡng RED (>= 550_000 tokens) nhưng đã cũ (> 1 giờ)
+    subagent_lines = [
+        {
+            "source": "MODEL",
+            "type": "PLANNER_RESPONSE",
+            "input_tokens": 200_000,
+            "cache_read_tokens": 400_000,
+        }
+    ]
+    transcript_file.write_text(
+        "\n".join(json.dumps(l) for l in subagent_lines) + "\n",
+        encoding="utf-8",
+    )
+    old_mtime = time.time() - 7200  # 2 giờ trước (> TRANSCRIPT_STALE_SECONDS)
+    os.utime(transcript_file, (old_mtime, old_mtime))
+
+    p3 = doctor.audit_pillar_3_context_telemetry()
+    item = next(it for it in p3.items if it.name == "active_transcript_telemetry")
+    assert item.status == "OBSERVE"
+    assert "Đã hạ mức cảnh báo" in item.message
+    assert "[subagent]" in (item.metric or "")
+    assert "0 user_turns" in (item.metric or "")
+    assert "600,000 tokens" in (item.metric or "")
 
 
 # =============================================================================

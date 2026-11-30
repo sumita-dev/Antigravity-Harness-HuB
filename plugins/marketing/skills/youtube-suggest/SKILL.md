@@ -1,6 +1,6 @@
 ---
 name: youtube-suggest
-description: "Thu thập từ khóa gợi ý tự động (Autocomplete / Search Suggestions) trên YouTube theo từ khóa gốc, hỗ trợ mở rộng A-Z (Alphabet Soup), câu hỏi (Modifiers), đào sâu đệ quy và xuất file CSV/JSON."
+description: Thu thập từ khóa gợi ý YouTube Autocomplete (A-Z, Modifiers, đệ quy) xuất CSV/JSON. Phân cụm ý định & SERP Audit VKOS dùng youtube-keyword-intelligence.
 ---
 
 # YouTube Suggest Skill

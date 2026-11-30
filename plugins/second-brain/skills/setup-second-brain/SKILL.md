@@ -1,6 +1,6 @@
 ---
 name: setup-second-brain
-description: "Dùng khi tạo mới hoặc chuẩn hoá Vault Obsidian Second Brain: inspect đường dẫn, tạo cấu trúc tối thiểu, thiết lập AI_RULES, templates và evidence blocks an toàn."
+description: Tạo mới hoặc chuẩn hoá cấu trúc Vault Obsidian tối thiểu, AI_RULES và templates. Dựng trọn gói từ thư mục tài liệu hỗn hợp dùng bootstrap-second-brain.
 group: Second Brain
 ---
 
@@ -50,7 +50,7 @@ Mọi thao tác khởi tạo hoặc chuẩn hóa Vault bắt buộc phải tuân
 ```mermaid
 flowchart TD
     subgraph Step1["BƯỚC 1: INSPECT (Thẩm tra an toàn & Chống đoán mò)"]
-        A1["Xác nhận đường dẫn Vault với người dùng<br/>(CẤM tự lấy CWD bừa bãi)"] --> A2["Quét cây thư mục cấp 1-2 & tệp chỉ thị<br/>(AI_RULES, CLAUDE.md, GEMINI.md)"]
+        A1["Xác nhận đường dẫn Vault với người dùng<br/>(CẤM tự lấy CWD bừa bãi)"] --> A2["Quét cây thư mục cấp 1-2 & tệp chỉ thị<br/>(AI_RULES.md, GEMINI.md, AGENTS.md)"]
         A2 --> A3["Kiểm tra bảo mật & dữ liệu riêng tư<br/>(CẤM đọc đệ quy sâu nội dung cá nhân)"]
         A3 --> A4["Xuất Pre-Flight Summary<br/>Dừng lại xin phê duyệt rõ ràng"]
     end
@@ -80,7 +80,7 @@ flowchart TD
    - Nếu người dùng không truyền đường dẫn trong câu lệnh, kiểm tra biến môi trường `$env:OBSIDIAN_VAULT_PATH` / `$env:SECOND_BRAIN_PATH` hoặc thư mục mặc định `~/Obsidian` hoặc dùng công cụ hỏi (`ask_question`) để xác nhận.
    - **Tuyệt đối cấm** tự ý sử dụng `current working directory` (CWD) nếu không có sự đồng thuận rõ ràng từ người dùng.
 2. **Rà soát tệp chỉ thị và quy tắc có sẵn:**
-   - Kiểm tra xem Vault đã có `AI_RULES.md`, `CLAUDE.md`, `GEMINI.md`, `AGENTS.md` chưa.
+   - Kiểm tra xem Vault đã có `AI_RULES.md`, `GEMINI.md`, `AGENTS.md` chưa.
    - Nếu đã có, đọc lướt các chỉ thị để chuẩn bị phương án **hợp nhất (merge)**, tuyệt đối không xoá đè các quy định của người dùng.
 3. **Bảo vệ tính riêng tư (Privacy & Context Economics):**
    - Chỉ quét danh mục tệp ở cấp 1 và cấp 2 để nắm cấu trúc thư mục.

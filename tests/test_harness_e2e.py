@@ -51,32 +51,42 @@ def test_cli_curate(capsys):
     captured = capsys.readouterr()
     assert "BÁO CÁO VÒNG ĐỜI KỸ NĂNG" in captured.out
 
-def test_cli_skills_pending_and_approve(capsys):
-    created_skill_dir = REPO_ROOT / "plugins" / "code" / "skills" / "build-fast-api-authentication"
-    cfg_path = REPO_ROOT / "configs" / "harness_config.json"
-    orig_cfg = cfg_path.read_text(encoding="utf-8") if cfg_path.exists() else None
-    try:
-        # Process a task with auto-distill
-        ret = run_harness.main(["--task", "Build fast API authentication", "--branch", "app", "--auto-distill"])
-        assert ret == 0
-        capsys.readouterr()  # Clear output buffer
+def test_cli_skills_pending_and_approve(capsys, tmp_path, monkeypatch):
+    import harness.skills.manager as skill_mgr_mod
+    from harness.memory.trajectory import TrajectoryStore
+    from harness.memory.harvester import LearningHarvester
 
-        # List pending
-        ret_list = run_harness.main(["--skills-pending", "--json"])
-        assert ret_list == 0
-        captured = capsys.readouterr()
-        staged = json.loads(captured.out)
-        assert len(staged) >= 1
-        stage_id = staged[0]["id"]
+    isolated_repo = tmp_path / "repo"
+    (isolated_repo / "configs").mkdir(parents=True, exist_ok=True)
+    (isolated_repo / "plugins" / "code" / "skills").mkdir(parents=True, exist_ok=True)
+    live_cfg = REPO_ROOT / "configs" / "harness_config.json"
+    isolated_cfg = isolated_repo / "configs" / "harness_config.json"
+    isolated_cfg.write_text(live_cfg.read_text(encoding="utf-8"), encoding="utf-8", newline="\n")
 
-        # Approve
-        ret_app = run_harness.main(["--skills-approve", stage_id, "--json"])
-        assert ret_app == 0
-        captured_app = capsys.readouterr()
-        app_data = json.loads(captured_app.out)
-        assert app_data["status"] == "APPROVED"
-    finally:
-        if created_skill_dir.exists():
-            shutil.rmtree(created_skill_dir, ignore_errors=True)
-        if orig_cfg is not None:
-            cfg_path.write_text(orig_cfg, encoding="utf-8")
+    isolated_brain = isolated_repo / ".brain"
+    monkeypatch.setenv("HARNESS_BRAIN_DIR", str(isolated_brain))
+    monkeypatch.setattr(skill_mgr_mod, "REPO_ROOT", isolated_repo)
+    monkeypatch.setattr(skill_mgr_mod, "BRAIN_DIR", isolated_brain)
+    monkeypatch.setattr(TrajectoryStore, "DEFAULT_PATH", isolated_brain / "trajectories" / "trajectories.jsonl")
+    monkeypatch.setattr(LearningHarvester, "DEFAULT_PATH", isolated_brain / "learnings" / "patterns.json")
+
+    # Process a task with auto-distill inside isolated tmp_path repo
+    ret = run_harness.main(["--task", "Build fast API authentication", "--branch", "app", "--auto-distill"])
+    assert ret == 0
+    capsys.readouterr()  # Clear output buffer
+
+    # List pending
+    ret_list = run_harness.main(["--skills-pending", "--json"])
+    assert ret_list == 0
+    captured = capsys.readouterr()
+    staged = json.loads(captured.out)
+    assert len(staged) >= 1
+    stage_id = staged[0]["id"]
+
+    # Approve (mutates ONLY isolated_repo, NEVER live configs/harness_config.json)
+    ret_app = run_harness.main(["--skills-approve", stage_id, "--json"])
+    assert ret_app == 0
+    captured_app = capsys.readouterr()
+    app_data = json.loads(captured_app.out)
+    assert app_data["status"] == "APPROVED"
+    assert (isolated_repo / "plugins" / "code" / "skills" / app_data["name"] / "SKILL.md").is_file()

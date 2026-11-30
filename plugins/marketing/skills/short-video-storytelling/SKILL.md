@@ -1,6 +1,6 @@
 ---
 name: short-video-storytelling
-description: "Soạn thảo kịch bản Short Video đa nền tảng (TikTok, Facebook Reels, YouTube Shorts) theo 2 chế độ: (Mode A) Kể chuyện cảm xúc 4 trụ cột 20-60s và (Mode B) Talking-head đào tạo, listicle & chuyển đổi gần tiền 15-180s+."
+description: 'Kịch bản Short Video TikTok/Reels/Shorts chuyên sâu: Mode A kể chuyện cảm xúc 4 trụ cột (20–60s) & Mode B talking-head/chuyển đổi (15–180s+). Người mới xây kênh dùng xk-kich-ban.'
 when-to-use: >
   Dùng khi cần viết hoặc tối ưu kịch bản video ngắn cho TikTok, Facebook Reels, YouTube Shorts, Instagram Reels: (1) Mode A — kể chuyện đời thường kịch tính 20s-60s theo 4 trụ cột tâm lý; (2) Mode B — talking-head chia sẻ kiến thức thực chiến, listicle kéo Save, bóc case study, nội dung gần tiền 15s-180s+ kèm tinh chỉnh theo từng nền tảng.
 argument-hint: chế độ (Mode A cảm xúc / Mode B talking-head bán hàng), nền tảng (TikTok / FB Reels / YT Shorts), chủ đề, ngách (niche), mục tiêu hành vi (save/share/comment/chuyển đổi), thời lượng mong muốn

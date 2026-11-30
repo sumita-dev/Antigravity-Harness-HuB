@@ -234,7 +234,7 @@ def test_gap05_subagent_message_without_report_path_blocked(tmp_path: Path) -> N
     )
     assert res["decision"] == "continue"
     assert GUARD_MARKER in res["reason"]
-    assert "Quy tắc 1.12" in res["reason"]
+    assert "Quy tắc 1.10" in res["reason"]
 
 
 # ---------------------------------------------------------------------------
@@ -288,7 +288,7 @@ def test_gap06_skimmed_report_read_blocked_and_full_read_allowed(tmp_path: Path)
         {"transcriptPath": str(t_skimmed), "workspacePaths": [str(tmp_path)], "terminationReason": "NO_TOOL_CALL"}
     )
     assert res_skim["decision"] == "continue"
-    assert "Quy tắc 1.12" in res_skim["reason"]
+    assert "Quy tắc 1.10" in res_skim["reason"]
     assert "đọc lướt" in res_skim["reason"]
 
     # 2. Full read (without StartLine/EndLine or >=20 lines) -> allowed

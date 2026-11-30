@@ -3,14 +3,14 @@
     "PreInvocation": [
       {
         "type": "command",
-        "command": "python scripts/auto_skill_router_hook.py",
+        "command": "python ../scripts/auto_skill_router_hook.py",
         "timeout": 15
       }
     ],
     "Stop": [
       {
         "type": "command",
-        "command": "python scripts/unified_stop_pipeline.py",
+        "command": "python ../scripts/unified_stop_pipeline.py",
         "timeout": 60
       }
     ]
@@ -18,16 +18,20 @@
   "universal-quality-gate": {
     "PostToolUse": [
       {
-        "type": "command",
-        "command": "python scripts/gate_tracker.py",
-        "timeout": 5,
-        "matcher": "write_file|edit_file|run_command"
+        "matcher": "write_file|edit_file|run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python ../scripts/gate_tracker.py",
+            "timeout": 5
+          }
+        ]
       }
     ],
     "Stop": [
       {
         "type": "command",
-        "command": "python scripts/gate_enforcer.py",
+        "command": "python ../scripts/gate_enforcer.py",
         "timeout": 25
       }
     ]

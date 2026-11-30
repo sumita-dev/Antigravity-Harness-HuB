@@ -319,7 +319,8 @@ class SkillManager:
             "path": rel_path,
             "keywords": keywords,
         }
-        config_path.write_text(json.dumps(config, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+        with open(config_path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(json.dumps(config, indent=2, ensure_ascii=False) + "\n")
 
     def _unregister_skill_from_config(self, name: str) -> None:
         config_path = self.repo_root / "configs" / "harness_config.json"
@@ -341,7 +342,8 @@ class SkillManager:
             config["skill_direct_only"] = [s for s in direct_only if s != name]
             changed = True
         if changed:
-            config_path.write_text(json.dumps(config, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+            with open(config_path, "w", encoding="utf-8", newline="\n") as f:
+                f.write(json.dumps(config, indent=2, ensure_ascii=False) + "\n")
 
     def reject_staged_skill(self, stage_id: str, reason: str = "") -> dict:
         """Từ chối kỹ năng trong staging."""

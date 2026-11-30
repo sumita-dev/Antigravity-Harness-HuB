@@ -69,7 +69,11 @@ from harness.validators.hallucination_detector import (
 # Giới hạn dung lượng theo quy chuẩn kiến trúc
 MAX_GEMINI_BYTES = 24 * 1024       # 24,576 bytes
 MAX_GLOBAL_GEMINI_BYTES = 8 * 1024  # 8,192 bytes
+MAX_LEARNED_RULES_BYTES = 24_000    # 24,000 bytes (trần learned_code_rules.md toàn cục)
 MAX_SESSIONS_BYTES = 500 * 1024 * 1024  # 524,288,000 bytes (~500MB)
+WARN_SESSIONS_BYTES = 400 * 1024 * 1024  # 419,430,400 bytes (~400MB = 80% ngưỡng)
+UTF8_BOM = b"\xef\xbb\xbf"
+GROUPED_HOOK_EVENTS = frozenset({"PreToolUse", "PostToolUse"})
 
 DEFAULT_ALWAYS_ON_WARN_CHARS = 48_000
 DEFAULT_ALWAYS_ON_ERROR_CHARS = 100_000
@@ -138,11 +142,20 @@ class HarnessDoctor:
         auto_fix: bool = False,
         verbose: bool = False,
         target_file: Optional[Union[str, Path]] = None,
+        global_config_dir: Optional[Union[str, Path]] = None,
     ):
         self.repo_root = Path(repo_root or REPO_ROOT).resolve()
         self.auto_fix = auto_fix
         self.verbose = verbose
         self.target_file = Path(target_file).resolve() if target_file else None
+        if global_config_dir is not None:
+            self.global_config_dir: Optional[Path] = Path(global_config_dir).resolve()
+        elif os.environ.get("ANTIGRAVITY_GLOBAL_CONFIG_DIR"):
+            self.global_config_dir = Path(os.environ["ANTIGRAVITY_GLOBAL_CONFIG_DIR"]).resolve()
+        elif self.repo_root == REPO_ROOT.resolve():
+            self.global_config_dir = Path.home() / ".gemini" / "config"
+        else:
+            self.global_config_dir = None
 
     def get_directory_size(self, path: Path) -> int:
         """Tính tổng dung lượng (bytes) của một thư mục."""
@@ -303,6 +316,55 @@ class HarnessDoctor:
         issues.extend(self._validate_hooks_file(self.repo_root / "hooks.json", pillar))
         issues.extend(self._validate_hooks_file(self.repo_root / ".agents" / "hooks.json", pillar))
 
+        # 1.6 Cảnh báo/lỗi nếu thư mục legacy .agent/ vẫn còn tồn tại (nguy cơ nhân đôi hooks)
+        legacy_agent_dir = self.repo_root / ".agent"
+        if legacy_agent_dir.is_dir():
+            issues.append(
+                DoctorIssue(
+                    code="ERR_LEGACY_AGENT_DIR",
+                    severity="ERROR",
+                    pillar=pillar,
+                    message="Thư mục legacy '.agent/' vẫn còn tồn tại song song với '.agents/', gây nguy cơ nhân đôi hooks/skills.",
+                    remediation="Xóa hoàn toàn thư mục '.agent/' và chỉ giữ '.agents/' làm nguồn sự thật duy nhất.",
+                    auto_fixable=False,
+                )
+            )
+
+        # 1.7 Kiểm tra global learned_code_rules.md chống context poisoning & overbudget
+        if self.global_config_dir is not None:
+            learned_rules = self.global_config_dir / "rules" / "learned_code_rules.md"
+            if learned_rules.is_file():
+                try:
+                    raw_bytes = learned_rules.stat().st_size
+                    if raw_bytes > MAX_LEARNED_RULES_BYTES:
+                        issues.append(
+                            DoctorIssue(
+                                code="WARN_GLOBAL_RULES_OVERBUDGET",
+                                severity="WARN",
+                                pillar=pillar,
+                                message=(
+                                    f"Tệp toàn cục learned_code_rules.md ({raw_bytes:,} bytes) vượt trần "
+                                    f"{MAX_LEARNED_RULES_BYTES:,} bytes."
+                                ),
+                                remediation="Dọn dẹp/archive learned_code_rules.md và chỉ promote các rule tinh gọn qua --promote.",
+                                auto_fixable=False,
+                            )
+                        )
+                    rule_text = learned_rules.read_text(encoding="utf-8", errors="ignore")
+                    if "<SYSTEM_MESSAGE>" in rule_text:
+                        issues.append(
+                            DoctorIssue(
+                                code="ERR_GLOBAL_RULES_POISONED",
+                                severity="ERROR",
+                                pillar=pillar,
+                                message="Phát hiện thẻ '<SYSTEM_MESSAGE>' bị nhiễm độc trong learned_code_rules.md toàn cục.",
+                                remediation="Xóa/backup learned_code_rules.md và chạy lại install-global.ps1 để làm sạch.",
+                                auto_fixable=False,
+                            )
+                        )
+                except OSError:
+                    pass
+
         return issues
 
     def _measure_always_on_chars(self) -> Tuple[int, Dict[str, int]]:
@@ -430,8 +492,7 @@ class HarnessDoctor:
                     )
                     continue
 
-                for idx, item in enumerate(entries):
-                    loc = f"{rel} ({ns}.{event_name}[{idx}])"
+                def _validate_command_item(item: Any, loc: str) -> None:
                     if not isinstance(item, dict):
                         issues.append(
                             DoctorIssue(
@@ -443,7 +504,7 @@ class HarnessDoctor:
                                 auto_fixable=False,
                             )
                         )
-                        continue
+                        return
 
                     if item.get("type") != "command":
                         issues.append(
@@ -475,14 +536,18 @@ class HarnessDoctor:
                             script_rel = match.group(1).replace("\\", "/")
                             if script_rel.startswith("./"):
                                 script_rel = script_rel[2:]
-                            if not (self.repo_root / script_rel).is_file():
+                            candidate_from_cwd = (hooks_path.parent / script_rel).resolve()
+                            if not candidate_from_cwd.is_file():
                                 issues.append(
                                     DoctorIssue(
                                         code="ERR_HOOK_SCHEMA",
                                         severity="ERROR",
                                         pillar=pillar,
-                                        message=f"{loc}: hook command tham chiếu script không tồn tại: {script_rel}.",
-                                        remediation=f"Kiểm tra lại đường dẫn '{script_rel}' hoặc tạo file script tương ứng.",
+                                        message=(
+                                            f"{loc}: hook command tham chiếu script không tồn tại từ CWD "
+                                            f"'{hooks_path.parent.relative_to(self.repo_root).as_posix() or '.'}': {script_rel}."
+                                        ),
+                                        remediation=f"Sửa đường dẫn tương đối theo thư mục chứa {rel} (vd: '../scripts/...') hoặc tạo script tương ứng.",
                                         auto_fixable=False,
                                     )
                                 )
@@ -500,6 +565,32 @@ class HarnessDoctor:
                                     auto_fixable=False,
                                 )
                             )
+
+                for idx, item in enumerate(entries):
+                    loc = f"{rel} ({ns}.{event_name}[{idx}])"
+                    if event_name in GROUPED_HOOK_EVENTS:
+                        if not isinstance(item, dict) or not isinstance(item.get("hooks"), list):
+                            issues.append(
+                                DoctorIssue(
+                                    code="ERR_HOOK_SCHEMA",
+                                    severity="ERROR",
+                                    pillar=pillar,
+                                    message=(
+                                        f"{loc}: event '{event_name}' bắt buộc dùng schema nhóm "
+                                        "{'matcher': '...', 'hooks': [...]} (không dùng cấu trúc phẳng)."
+                                    ),
+                                    remediation=f"Bọc hook của {event_name} trong object có khóa 'matcher' và mảng 'hooks'.",
+                                    auto_fixable=False,
+                                )
+                            )
+                            continue
+                        for h_idx, sub_item in enumerate(item["hooks"]):
+                            _validate_command_item(sub_item, f"{loc}.hooks[{h_idx}]")
+                    elif isinstance(item, dict) and isinstance(item.get("hooks"), list):
+                        for h_idx, sub_item in enumerate(item["hooks"]):
+                            _validate_command_item(sub_item, f"{loc}.hooks[{h_idx}]")
+                    else:
+                        _validate_command_item(item, loc)
 
         return issues
 
@@ -663,6 +754,29 @@ class HarnessDoctor:
 
         # 2.5 Kiểm tra cú pháp Python (compile) cho các script
         issues.extend(self._check_python_scripts_compile(pillar))
+
+        # 2.6 Kiểm tra UTF-8 BOM trên plugins/**/plugin.json và mcp_config.json
+        plugins_dir = self.repo_root / "plugins"
+        if plugins_dir.is_dir():
+            for json_name in ("plugin.json", "mcp_config.json"):
+                for jp in sorted(plugins_dir.rglob(json_name)):
+                    if "node_modules" in jp.parts:
+                        continue
+                    try:
+                        if jp.read_bytes().startswith(UTF8_BOM):
+                            rel_jp = jp.relative_to(self.repo_root).as_posix()
+                            issues.append(
+                                DoctorIssue(
+                                    code="ERR_JSON_BOM",
+                                    severity="ERROR",
+                                    pillar=pillar,
+                                    message=f"Tệp JSON cấu hình {rel_jp} chứa UTF-8 BOM (EF BB BF) gây lỗi parser.",
+                                    remediation=f"Ghi lại {rel_jp} chuẩn UTF-8 không BOM.",
+                                    auto_fixable=False,
+                                )
+                            )
+                    except OSError:
+                        continue
 
         return issues
 
@@ -962,7 +1076,7 @@ class HarnessDoctor:
         issues: List[DoctorIssue] = []
         pillar = "Pillar 5: Process & Storage Hygiene"
 
-        # 5.1 Kiểm tra dung lượng thư mục .sessions/
+        # 5.1 Kiểm tra dung lượng thư mục .sessions/ (cảnh báo sớm >= 400 MB = 80% ngưỡng 500 MB)
         sessions_dir = self.repo_root / ".sessions"
         if sessions_dir.exists():
             try:
@@ -976,6 +1090,21 @@ class HarnessDoctor:
                             pillar=pillar,
                             message=f"Dung lượng thư mục .sessions ({size_mb:.1f} MB) vượt ngưỡng cảnh báo 500 MB.",
                             remediation="Lưu trữ hoặc dọn bớt các phiên cũ bằng python scripts/session_manager.py.",
+                            auto_fixable=False,
+                        )
+                    )
+                elif total_bytes > WARN_SESSIONS_BYTES:
+                    size_mb = total_bytes / (1024 * 1024)
+                    issues.append(
+                        DoctorIssue(
+                            code="WARN_STORAGE_SESSIONS",
+                            severity="WARN",
+                            pillar=pillar,
+                            message=(
+                                f"Dung lượng thư mục .sessions ({size_mb:.1f} MB) vượt ngưỡng cảnh báo sớm 400 MB "
+                                "(>= 80% trần 500 MB)."
+                            ),
+                            remediation="Cân nhắc lưu trữ hoặc dọn bớt các phiên cũ bằng python scripts/session_manager.py.",
                             auto_fixable=False,
                         )
                     )

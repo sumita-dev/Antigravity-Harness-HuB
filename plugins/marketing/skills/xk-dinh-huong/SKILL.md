@@ -1,6 +1,6 @@
 ---
 name: xk-dinh-huong
-description: Bước 1 trong bộ skill "Xây kênh sau giờ làm" của Duy Muối. Phỏng vấn người mới tinh (đi làm, ở nhà, chủ doanh nghiệp có nghề, gia đình) có 1–2 tiếng mỗi ngày, tìm chênh lệch của họ, chốt vai trò, câu định vị, hướng ra tiền, khung giờ / góc nhà / một việc để quay, rồi lưu file hồ sơ kênh. Dùng khi người dùng nói "bắt đầu xây kênh", "bắt đầu", "mình mới làm kênh", "định hướng kênh", "kênh mình nên làm gì", "mình không biết quay gì", "chốt định vị", "làm lại hồ sơ kênh". Có hồ sơ rồi mà cần ý tưởng thì dùng xk-y-tuong; cần kịch bản dùng xk-kich-ban; cần edit dùng xk-edit; đã đăng 10–15 video muốn xem lại dùng xk-xem-lai.
+description: 'Bước 1 Xây kênh sau giờ làm: phỏng vấn người mới (1–2h/ngày), chốt định vị, góc quay, hướng ra tiền và lưu hồ sơ kênh. Có hồ sơ rồi dùng xk-y-tuong.'
 ---
 
 # Bước 1. Định hướng kênh sau giờ làm

@@ -3,9 +3,13 @@
 
 Antigravity Lifecycle Hook script executed on 'Stop' event.
 Analyzes session transcript (jsonl), detects resolved code errors,
-extracts learned patterns, and persists them to:
-1. <global_config>/global_code_patterns.json
-2. <global_config>/rules/learned_code_rules.md
+extracts learned patterns, and persists them safely under L3 Human Gate:
+1. Default mode: writes pending candidates to <global_config>/global_code_patterns.staging.json
+   and tracks per-conversation step cursors in <global_config>/harvest_cursors.json.
+   NEVER auto-writes to <global_config>/rules/learned_code_rules.md.
+2. Explicit `--promote` / `promote=True` mode: promotes patterns to
+   <global_config>/global_code_patterns.json and renders
+   <global_config>/rules/learned_code_rules.md with a hard cap <= 12,000 bytes.
 
 Adheres strictly to the Antigravity Hook contract.
 """
@@ -23,6 +27,18 @@ import uuid
 from typing import Any
 
 DEFAULT_MAX_PATTERNS = 50
+MAX_RULES_MARKDOWN_BYTES = 12_000
+STAGING_PATTERNS_FILENAME = "global_code_patterns.staging.json"
+PATTERNS_FILENAME = "global_code_patterns.json"
+CURSORS_FILENAME = "harvest_cursors.json"
+
+_EXCLUDED_FIX_DIR_SEGMENTS = frozenset({
+    "scratch",
+    "brain",
+    ".brain",
+    "wiki",
+    "memory",
+})
 
 
 def get_config_dir(override_dir: str | None = None) -> Path:
@@ -35,6 +51,48 @@ def get_config_dir(override_dir: str | None = None) -> Path:
     return (Path.home() / ".gemini" / "config").resolve()
 
 
+def _clean_arg_val(val: Any) -> str:
+    """Unwrap plain strings and double-encoded JSON string arguments from Antigravity transcripts."""
+    if val is None:
+        return ""
+    if isinstance(val, (int, float, bool)):
+        return str(val)
+    if not isinstance(val, str):
+        try:
+            return json.dumps(val, ensure_ascii=False)
+        except Exception:
+            return str(val)
+
+    s = val.strip()
+    for _ in range(2):
+        if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
+            try:
+                decoded = json.loads(s)
+                if isinstance(decoded, str):
+                    s = decoded.strip()
+                    continue
+            except Exception:
+                pass
+        break
+    return s
+
+
+def _parse_args_dict(raw_args: Any) -> dict[str, Any]:
+    """Normalize tool call arguments whether stored as a dict or JSON-encoded string."""
+    cur = raw_args
+    for _ in range(2):
+        if isinstance(cur, dict):
+            return cur
+        if isinstance(cur, str) and cur.strip():
+            try:
+                cur = json.loads(cur)
+                continue
+            except Exception:
+                break
+        break
+    return cur if isinstance(cur, dict) else {}
+
+
 def sanitize_text(text: str) -> str:
     """Sanitize machine-specific and user-specific paths for privacy and portability."""
     if not text:
@@ -44,6 +102,20 @@ def sanitize_text(text: str) -> str:
     # Normalize Unix user paths: /home/<name>/... or /Users/<name>/... -> ~/...
     text = re.sub(r"/(?:home|Users)/[^\s/\"\'\(\)\[\]]+", "~", text)
     return text.strip()
+
+
+def _is_real_source_fix_file(path_str: str) -> bool:
+    """Return True if path_str refers to a real source file (excluding reports/artifacts/wiki/memory/*.md)."""
+    if not path_str or not path_str.strip():
+        return False
+    norm = path_str.strip().replace("\\", "/")
+    low = norm.lower()
+    if low.endswith(".md"):
+        return False
+    parts = [p.lower() for p in norm.split("/") if p]
+    if any(part in _EXCLUDED_FIX_DIR_SEGMENTS for part in parts):
+        return False
+    return True
 
 
 def parse_transcript(transcript_path: Path) -> list[dict[str, Any]]:
@@ -120,7 +192,6 @@ def extract_error_details(content: str, error: str) -> tuple[str, str]:
     exit_match = re.search(r"(?:The\s+)?command exited with code\s+([1-9]\d*)", combined, re.IGNORECASE)
     if exit_match:
         code = exit_match.group(1)
-        # Check first non-empty error line in content
         first_line = ""
         for line in combined.splitlines():
             line_str = line.strip()
@@ -145,12 +216,14 @@ _WORKSPACE_SPECIFIC_PATTERNS = (
     re.compile(r"\b(?:localhost|127\.0\.0\.1|0\.0\.0\.0)\b(?::\d+)?|\[::1\](?::\d+)?", re.IGNORECASE),
     re.compile(r"(?:sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|AIza[A-Za-z0-9_-]{30,}|Bearer\s+[A-Za-z0-9._-]{20,})"),
     re.compile(r"\b(?:JIRA-\d+|PR\s*#\d+)\b", re.IGNORECASE),
-    re.compile(r"(?:[A-Za-z]:\\(?:Users|Projects|Work|dev)\\|/tmp/)", re.IGNORECASE),
+    re.compile(r"(?:[A-Za-z]:\\|[A-Za-z]:/|/tmp/)", re.IGNORECASE),
+    re.compile(r"\b(?:VTN-BrowserPC|Secondbrain|AntiGravity)\b", re.IGNORECASE),
+    re.compile(r"<SYSTEM_MESSAGE>", re.IGNORECASE),
 )
 
 
 def is_workspace_specific(text: str) -> bool:
-    """Detect workspace-specific facts (loopback, real secrets, local tickets, unsanitized local paths)."""
+    """Detect workspace-specific facts (loopback, real secrets, local tickets, raw drive/repo paths)."""
     if not text:
         return False
     return any(pattern.search(text) for pattern in _WORKSPACE_SPECIFIC_PATTERNS)
@@ -189,7 +262,6 @@ def build_triad_fields(
 
 def make_dedup_key(error_type: str, cause: str) -> str:
     """Generate a stable deduplication key for error patterns."""
-    # Normalize cause: remove hex addresses, numbers, extra whitespace
     norm = re.sub(r"0x[0-9a-fA-F]+", "0xADDR", cause)
     norm = re.sub(r"\bline \d+\b", "line X", norm, flags=re.IGNORECASE)
     norm = re.sub(r"\s+", " ", norm).strip().lower()
@@ -202,6 +274,8 @@ def _is_pattern_workspace_specific(pat: dict[str, Any]) -> bool:
         str(pat.get("cause", "")),
         str(pat.get("fix", "")),
         str(pat.get("command", "")),
+        str(pat.get("cue", "")),
+        str(pat.get("lesson", "")),
         " ".join(str(f) for f in (pat.get("files_modified") or [])),
     ]
     return any(is_workspace_specific(text) for text in fields_to_check if text)
@@ -213,8 +287,10 @@ def _build_resolved_pattern(
     verify_cmd: str = "",
 ) -> dict[str, Any] | None:
     """Construct a resolved pattern dict with Triad schema, returning None if workspace-specific."""
-    files = [f["file"] for f in ae["fixes"] if f.get("file")]
+    files = [f["file"] for f in ae["fixes"] if f.get("file") and _is_real_source_fix_file(f["file"])]
     unique_files = list(dict.fromkeys(files))
+    if not unique_files:
+        return None
     descs = [f["description"] for f in ae["fixes"] if f.get("description")]
     fix_text = "; ".join(descs[:3]) if descs else "Fixed via code modification"
     cmd = verify_cmd or ae.get("command", "")
@@ -243,29 +319,57 @@ def _build_resolved_pattern(
     return pat
 
 
-def harvest_patterns_from_steps(steps: list[dict[str, Any]], conversation_id: str = "") -> list[dict[str, Any]]:
+def _get_step_index(step: dict[str, Any], fallback_idx: int) -> int:
+    raw = step.get("step_index")
+    if isinstance(raw, int) and not isinstance(raw, bool):
+        return raw
+    return fallback_idx
+
+
+def harvest_patterns_from_steps(
+    steps: list[dict[str, Any]],
+    conversation_id: str = "",
+    *,
+    min_step_index: int | None = None,
+) -> list[dict[str, Any]]:
     """Analyze step history and identify resolved code error patterns."""
     resolved_patterns: list[dict[str, Any]] = []
     active_errors: list[dict[str, Any]] = []
 
-    # Map step index to step data for quick lookup
-    # Antigravity step sequence typically:
-    # Step N: PLANNER_RESPONSE with tool_calls
-    # Step N+1: GENERIC (tool execution output)
-
     for i, step in enumerate(steps):
-        step_type = step.get("type", "")
-        status = step.get("status", "")
-        content = step.get("content", "")
-        err_msg = step.get("error", "")
-        created_at = step.get("created_at", "")
+        eff_idx = _get_step_index(step, i)
+        if min_step_index is not None and eff_idx <= min_step_index:
+            continue
+
+        step_type = str(step.get("type") or "")
+        source = str(step.get("source") or "")
+        status = str(step.get("status") or "")
+        content = str(step.get("content") or "")
+        err_msg = str(step.get("error") or "")
+        created_at = str(step.get("created_at") or "")
+
+        # Skip SYSTEM_MESSAGE and any content containing <SYSTEM_MESSAGE>
+        if (
+            step_type == "SYSTEM_MESSAGE"
+            or source == "SYSTEM"
+            or "<SYSTEM_MESSAGE>" in content
+            or "<SYSTEM_MESSAGE>" in err_msg
+        ):
+            continue
+
+        if step_type == "USER_INPUT":
+            continue
 
         # Look for code editing actions in PLANNER_RESPONSE
         if step_type == "PLANNER_RESPONSE":
             tool_calls = step.get("tool_calls", [])
+            if not isinstance(tool_calls, list):
+                continue
             for tc in tool_calls:
-                tc_name = tc.get("name", "")
-                args = tc.get("args", {})
+                if not isinstance(tc, dict):
+                    continue
+                tc_name = _clean_arg_val(tc.get("name", "")).rsplit(":", 1)[-1].strip()
+                args = _parse_args_dict(tc.get("args", {}))
                 if tc_name in (
                     "replace_file_content",
                     "write_to_file",
@@ -274,34 +378,45 @@ def harvest_patterns_from_steps(steps: list[dict[str, Any]], conversation_id: st
                     "multi_replace_file_content",
                     "apply_patch",
                 ):
-                    target_file = sanitize_text(
-                        str(args.get("Path") or args.get("TargetFile") or args.get("file_path") or "")
+                    raw_target = _clean_arg_val(
+                        args.get("Path") or args.get("TargetFile") or args.get("file_path") or ""
                     )
-                    instruction = sanitize_text(
-                        str(args.get("Instruction") or args.get("Description") or args.get("toolSummary") or "")
+                    target_file = sanitize_text(raw_target)
+                    if not _is_real_source_fix_file(target_file):
+                        continue
+                    raw_instruction = _clean_arg_val(
+                        args.get("Instruction") or args.get("Description") or args.get("toolSummary") or ""
                     )
+                    instruction = sanitize_text(raw_instruction)
                     fix_desc = instruction if instruction else f"Modified file `{target_file}`"
                     for ae in active_errors:
                         ae["fixes"].append({
                             "file": target_file,
                             "description": fix_desc,
-                            "timestamp": created_at
+                            "timestamp": created_at,
                         })
 
-        # Check tool execution results in GENERIC or response steps
+        # Check tool execution results in GENERIC or TOOL_RESPONSE steps
         elif step_type in ("GENERIC", "TOOL_RESPONSE") or content or err_msg:
-            # Check what tool this corresponds to by inspecting the preceding PLANNER_RESPONSE
             prev_tool_call = None
             for p in range(i - 1, -1, -1):
                 if steps[p].get("type") == "PLANNER_RESPONSE":
                     tcs = steps[p].get("tool_calls", [])
-                    if tcs:
+                    if isinstance(tcs, list) and tcs:
                         prev_tool_call = tcs[-1]
                     break
 
-            tool_name = prev_tool_call.get("name", "") if prev_tool_call else ""
-            tool_args = prev_tool_call.get("args", {}) if prev_tool_call else {}
-            cmd_line = sanitize_text(str(tool_args.get("CommandLine", "")))
+            tool_name = (
+                _clean_arg_val(prev_tool_call.get("name", "")).rsplit(":", 1)[-1].strip()
+                if isinstance(prev_tool_call, dict)
+                else ""
+            )
+            tool_args = (
+                _parse_args_dict(prev_tool_call.get("args", {}))
+                if isinstance(prev_tool_call, dict)
+                else {}
+            )
+            cmd_line = sanitize_text(_clean_arg_val(tool_args.get("CommandLine") or tool_args.get("command") or ""))
 
             failed = is_command_failure(status, content, err_msg)
 
@@ -311,45 +426,41 @@ def harvest_patterns_from_steps(steps: list[dict[str, Any]], conversation_id: st
                     "error_type": err_type,
                     "cause": cause,
                     "command": cmd_line,
-                    "step_index": step.get("step_index", i),
+                    "step_index": eff_idx,
                     "timestamp": created_at,
-                    "fixes": []
+                    "fixes": [],
                 })
             else:
-                # Execution succeeded! If it was run_command or validation step,
-                # resolve pending errors that had code modifications applied.
+                # Only resolve errors when a subsequent run_command verification succeeds (exit code 0)
+                # AND at least one real source file was modified.
                 if active_errors:
-                    is_success_cmd = (
-                        tool_name == "run_command"
-                        or bool(re.search(r"(?:The\s+)?command exited with code\s+0\b", content, re.IGNORECASE))
-                        or status == "DONE"
+                    has_explicit_exit_zero = bool(
+                        re.search(r"(?:The\s+)?command exited with code\s+0\b", content, re.IGNORECASE)
                     )
-                    if is_success_cmd:
+                    is_success_run_cmd = (tool_name == "run_command") or has_explicit_exit_zero
+                    if is_success_run_cmd:
                         verify_cmd = cmd_line if tool_name == "run_command" else ""
+                        remaining_errors: list[dict[str, Any]] = []
                         for ae in active_errors:
                             if ae["fixes"]:
                                 pat = _build_resolved_pattern(ae, conversation_id, verify_cmd=verify_cmd)
                                 if pat is not None:
                                     resolved_patterns.append(pat)
-                        active_errors.clear()
-
-    # If transcript ended cleanly and there remain active errors with recorded fixes,
-    # capture them as resolved by final session state.
-    if active_errors:
-        last_step = steps[-1] if steps else {}
-        if last_step.get("status") == "DONE":
-            for ae in active_errors:
-                if ae["fixes"]:
-                    pat = _build_resolved_pattern(ae, conversation_id)
-                    if pat is not None:
-                        resolved_patterns.append(pat)
+                            else:
+                                remaining_errors.append(ae)
+                        active_errors = remaining_errors
 
     return resolved_patterns
 
 
-def render_rules_markdown(md_path: Path, patterns: list[dict[str, Any]]) -> None:
-    """Render learned patterns into a clean Antigravity markdown rule."""
-    lines = [
+def render_rules_markdown(
+    md_path: Path,
+    patterns: list[dict[str, Any]],
+    *,
+    max_bytes: int = MAX_RULES_MARKDOWN_BYTES,
+) -> None:
+    """Render learned patterns into a clean Antigravity markdown rule capped at <= max_bytes."""
+    header_lines = [
         "---",
         "description: Learned code rules and error preventions captured automatically",
         "---",
@@ -361,8 +472,10 @@ def render_rules_markdown(md_path: Path, patterns: list[dict[str, Any]]) -> None
     ]
 
     if not patterns:
-        lines.append("*Chưa có mẫu lỗi nào được ghi nhận.*")
+        output_text = "\n".join(header_lines + ["*Chưa có mẫu lỗi nào được ghi nhận.*"]).strip() + "\n"
     else:
+        chunks = ["\n".join(header_lines)]
+        current_bytes = len(chunks[0].encode("utf-8"))
         for idx, pat in enumerate(patterns, 1):
             err_type = pat.get("error_type", "UnknownError")
             cause = pat.get("cause", "N/A")
@@ -373,71 +486,82 @@ def render_rules_markdown(md_path: Path, patterns: list[dict[str, Any]]) -> None
             ts = pat.get("timestamp", "")
             cid = pat.get("conversation_id", "")
 
-            lines.append(f"### {idx}. [{err_type}]")
-            lines.append(f"- **Nguyên nhân:** `{cause}`")
-            lines.append(f"- **Cách khắc phục:** {fix}")
+            block_lines = [
+                f"### {idx}. [{err_type}]",
+                f"- **Nguyên nhân:** `{cause}`",
+                f"- **Cách khắc phục:** {fix}",
+            ]
             cue = pat.get("cue")
             if isinstance(cue, str) and cue.strip():
-                lines.append(f"- **Cue:** `{cue}`")
+                block_lines.append(f"- **Cue:** `{cue}`")
             lesson = pat.get("lesson")
             if isinstance(lesson, str) and lesson.strip():
-                lines.append(f"- **Lesson:** {lesson}")
+                block_lines.append(f"- **Lesson:** {lesson}")
             evidence = pat.get("evidence")
             if isinstance(evidence, str) and evidence.strip():
-                lines.append(f"- **Evidence:** `{evidence}`")
+                block_lines.append(f"- **Evidence:** `{evidence}`")
             if cmd:
-                lines.append(f"- **Lệnh liên quan:** `{cmd}`")
+                block_lines.append(f"- **Lệnh liên quan:** `{cmd}`")
             if files:
                 file_str = ", ".join(f"`{f}`" for f in files)
-                lines.append(f"- **Tệp can thiệp:** {file_str}")
+                block_lines.append(f"- **Tệp can thiệp:** {file_str}")
             cid_str = f" | Conv: `{cid}`" if cid else ""
-            lines.append(f"- **Tần suất & Thời gian:** {occ} lần | Lần cuối: {ts}{cid_str}")
-            lines.append("")
+            block_lines.append(f"- **Tần suất & Thời gian:** {occ} lần | Lần cuối: {ts}{cid_str}")
+            block_lines.append("")
 
+            block_text = "\n".join(block_lines)
+            block_bytes = len(("\n" + block_text).encode("utf-8"))
+            if max_bytes > 0 and current_bytes + block_bytes + 1 > max_bytes:
+                break
+            chunks.append(block_text)
+            current_bytes += block_bytes
+
+        output_text = "\n".join(chunks).strip() + "\n"
+        if max_bytes > 0 and len(output_text.encode("utf-8")) > max_bytes:
+            encoded = output_text.encode("utf-8")[: max_bytes - 1]
+            output_text = encoded.decode("utf-8", errors="ignore").rstrip() + "\n"
+
+    md_path.parent.mkdir(parents=True, exist_ok=True)
     tmp_md = md_path.with_suffix(".tmp")
-    with open(tmp_md, "w", encoding="utf-8") as f:
-        f.write("\n".join(lines).strip() + "\n")
+    with open(tmp_md, "w", encoding="utf-8", newline="\n") as f:
+        f.write(output_text)
     tmp_md.replace(md_path)
 
 
-def save_patterns(
-    config_dir: Path,
+def _read_pattern_list(json_path: Path) -> list[dict[str, Any]]:
+    if not json_path.exists():
+        return []
+    try:
+        with open(json_path, "r", encoding="utf-8-sig") as f:
+            data = json.load(f)
+            if isinstance(data, list):
+                return [p for p in data if isinstance(p, dict)]
+            if isinstance(data, dict) and isinstance(data.get("patterns"), list):
+                return [p for p in data["patterns"] if isinstance(p, dict)]
+    except Exception:
+        return []
+    return []
+
+
+def _merge_patterns(
+    existing_patterns: list[dict[str, Any]],
     new_patterns: list[dict[str, Any]],
-    max_patterns: int = DEFAULT_MAX_PATTERNS
-) -> None:
-    """Persist learned patterns to global JSON and markdown rules with deduplication."""
-    filtered_new = [p for p in new_patterns if not _is_pattern_workspace_specific(p)]
-    if not filtered_new:
-        return
-
-    config_dir.mkdir(parents=True, exist_ok=True)
-    json_path = config_dir / "global_code_patterns.json"
-
-    existing_patterns: list[dict[str, Any]] = []
-    if json_path.exists():
-        try:
-            with open(json_path, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                if isinstance(data, list):
-                    existing_patterns = data
-                elif isinstance(data, dict) and "patterns" in data and isinstance(data["patterns"], list):
-                    existing_patterns = data["patterns"]
-        except Exception:
-            existing_patterns = []
-
-    # Map by deduplication key (filter out legacy workspace-specific entries on reload)
+    max_patterns: int,
+) -> list[dict[str, Any]]:
     pattern_map: dict[str, dict[str, Any]] = {}
     for pat in existing_patterns:
         if _is_pattern_workspace_specific(pat):
             continue
         k = make_dedup_key(pat.get("error_type", ""), pat.get("cause", ""))
-        pattern_map[k] = pat
+        pattern_map[k] = dict(pat)
 
-    for pat in filtered_new:
+    for pat in new_patterns:
+        if _is_pattern_workspace_specific(pat):
+            continue
         k = make_dedup_key(pat.get("error_type", ""), pat.get("cause", ""))
         if k in pattern_map:
             cur = pattern_map[k]
-            cur["occurrences"] = cur.get("occurrences", 1) + 1
+            cur["occurrences"] = cur.get("occurrences", 1) + pat.get("occurrences", 1)
             cur["timestamp"] = pat.get("timestamp", cur.get("timestamp"))
             if pat.get("fix") and len(pat["fix"]) > len(cur.get("fix", "")):
                 cur["fix"] = pat["fix"]
@@ -452,24 +576,22 @@ def save_patterns(
                     if not isinstance(cur_val, str) or len(new_val) >= len(cur_val):
                         cur[triad_key] = new_val
         else:
-            pattern_map[k] = pat
+            pattern_map[k] = dict(pat)
 
-    # Sort: highest occurrences first, then latest timestamp
     all_patterns = list(pattern_map.values())
     all_patterns.sort(key=lambda p: (p.get("occurrences", 1), p.get("timestamp", "")), reverse=True)
+    return all_patterns[:max_patterns]
 
-    # Enforce maximum pattern capacity
-    capped_patterns = all_patterns[:max_patterns]
 
-    # Atomic write to JSON
+def _write_pattern_store(json_path: Path, patterns: list[dict[str, Any]]) -> None:
     tmp_json = json_path.with_suffix(".tmp")
-    with open(tmp_json, "w", encoding="utf-8") as f:
+    with open(tmp_json, "w", encoding="utf-8", newline="\n") as f:
         json.dump(
             {
                 "version": 1,
-                "total": len(capped_patterns),
+                "total": len(patterns),
                 "updated_at": datetime.now(timezone.utc).isoformat(),
-                "patterns": capped_patterns,
+                "patterns": patterns,
             },
             f,
             indent=2,
@@ -477,11 +599,83 @@ def save_patterns(
         )
     tmp_json.replace(json_path)
 
-    # Write to Markdown rules
+
+def save_patterns(
+    config_dir: Path,
+    new_patterns: list[dict[str, Any]],
+    max_patterns: int = DEFAULT_MAX_PATTERNS,
+    *,
+    promote: bool = False,
+) -> None:
+    """Persist learned patterns safely.
+
+    Default (`promote=False`): writes pending candidates to `global_code_patterns.staging.json`
+    and NEVER touches `rules/learned_code_rules.md`.
+    Explicit (`promote=True`): merges into `global_code_patterns.json` and renders
+    `rules/learned_code_rules.md` capped at <= 12,000 bytes.
+    """
+    filtered_new = [p for p in new_patterns if not _is_pattern_workspace_specific(p)]
+    if not filtered_new:
+        return
+
+    config_dir.mkdir(parents=True, exist_ok=True)
+    staging_path = config_dir / STAGING_PATTERNS_FILENAME
+
+    if not promote:
+        existing_staged = _read_pattern_list(staging_path)
+        capped_staged = _merge_patterns(existing_staged, filtered_new, max_patterns)
+        _write_pattern_store(staging_path, capped_staged)
+        return
+
+    json_path = config_dir / PATTERNS_FILENAME
+    existing_promoted = _read_pattern_list(json_path)
+    capped_patterns = _merge_patterns(existing_promoted, filtered_new, max_patterns)
+    _write_pattern_store(json_path, capped_patterns)
+
     rules_dir = config_dir / "rules"
     rules_dir.mkdir(parents=True, exist_ok=True)
     md_path = rules_dir / "learned_code_rules.md"
-    render_rules_markdown(md_path, capped_patterns)
+    render_rules_markdown(md_path, capped_patterns, max_bytes=MAX_RULES_MARKDOWN_BYTES)
+
+
+def promote_staged_patterns(
+    config_dir: Path,
+    max_patterns: int = DEFAULT_MAX_PATTERNS,
+) -> list[dict[str, Any]]:
+    """Explicitly promote patterns from staging JSON into global JSON and capped markdown rules."""
+    staging_path = config_dir / STAGING_PATTERNS_FILENAME
+    staged = _read_pattern_list(staging_path)
+    if not staged:
+        return []
+    save_patterns(config_dir, staged, max_patterns=max_patterns, promote=True)
+    _write_pattern_store(staging_path, [])
+    return _read_pattern_list(config_dir / PATTERNS_FILENAME)
+
+
+def _load_cursors(config_dir: Path) -> dict[str, int]:
+    cursor_path = config_dir / CURSORS_FILENAME
+    if not cursor_path.is_file():
+        return {}
+    try:
+        data = json.loads(cursor_path.read_text(encoding="utf-8-sig"))
+        if isinstance(data, dict):
+            return {
+                str(k): int(v)
+                for k, v in data.items()
+                if isinstance(v, int) and not isinstance(v, bool)
+            }
+    except Exception:
+        pass
+    return {}
+
+
+def _save_cursors(config_dir: Path, cursors: dict[str, int]) -> None:
+    config_dir.mkdir(parents=True, exist_ok=True)
+    cursor_path = config_dir / CURSORS_FILENAME
+    tmp_path = cursor_path.with_suffix(".tmp")
+    with open(tmp_path, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(cursors, f, indent=2, ensure_ascii=False)
+    tmp_path.replace(cursor_path)
 
 
 def harvest_from_transcript(
@@ -489,8 +683,10 @@ def harvest_from_transcript(
     conversation_id: str = "",
     config_dir: Path | None = None,
     max_patterns: int = DEFAULT_MAX_PATTERNS,
+    *,
+    promote: bool = False,
 ) -> list[dict[str, Any]]:
-    """Process a single transcript file and persist any new patterns discovered."""
+    """Process a single transcript file incrementally and persist any new patterns discovered."""
     if not transcript_path.is_file():
         return []
 
@@ -499,9 +695,25 @@ def harvest_from_transcript(
     if not steps:
         return []
 
-    patterns = harvest_patterns_from_steps(steps, conversation_id=conversation_id)
+    cursors = _load_cursors(target_config_dir) if conversation_id else {}
+    last_harvested_idx = cursors.get(conversation_id) if conversation_id else None
+    max_step_idx = max(_get_step_index(s, idx) for idx, s in enumerate(steps))
+
+    if last_harvested_idx is not None and max_step_idx <= last_harvested_idx:
+        return []
+
+    patterns = harvest_patterns_from_steps(
+        steps,
+        conversation_id=conversation_id,
+        min_step_index=last_harvested_idx,
+    )
     if patterns:
-        save_patterns(target_config_dir, patterns, max_patterns=max_patterns)
+        save_patterns(target_config_dir, patterns, max_patterns=max_patterns, promote=promote)
+
+    if conversation_id:
+        cursors[conversation_id] = max_step_idx
+        _save_cursors(target_config_dir, cursors)
+
     return patterns
 
 
@@ -512,13 +724,19 @@ def main() -> None:
         parser.add_argument("--transcript", "-t", type=str, help="Direct path to transcript.jsonl")
         parser.add_argument("--conversation-id", "-c", type=str, default="", help="Conversation ID")
         parser.add_argument("--config-dir", type=str, default="", help="Override config dir")
+        parser.add_argument(
+            "--promote",
+            action="store_true",
+            default=False,
+            help="Explicitly promote patterns to global_code_patterns.json and rules/learned_code_rules.md",
+        )
         args, _ = parser.parse_known_args()
 
         transcript_arg = args.transcript
         conv_id = args.conversation_id
         override_config = args.config_dir or None
+        promote_flag = bool(args.promote)
 
-        # Check if input is coming from stdin (Antigravity Hook Contract)
         if not transcript_arg:
             if not sys.stdin.isatty():
                 try:
@@ -532,16 +750,21 @@ def main() -> None:
                 except Exception:
                     pass
 
+        cfg_dir = get_config_dir(override_config)
         if transcript_arg:
             t_path = Path(transcript_arg)
-            cfg_dir = get_config_dir(override_config)
-            harvest_from_transcript(t_path, conversation_id=conv_id, config_dir=cfg_dir)
+            harvest_from_transcript(
+                t_path,
+                conversation_id=conv_id,
+                config_dir=cfg_dir,
+                promote=promote_flag,
+            )
+        elif promote_flag:
+            promote_staged_patterns(cfg_dir)
 
     except Exception:
-        # Failsafe: Never break the Antigravity agent lifecycle
         pass
 
-    # Strictly output valid JSON to stdout as required by the Antigravity hook contract
     print(json.dumps({}))
 
 

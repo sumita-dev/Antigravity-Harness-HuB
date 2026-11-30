@@ -1,6 +1,6 @@
 ---
 name: reverse-lab
-description: "Thẩm định an toàn bản quyền phần mềm Desktop, kiểm tra độ bền chống crack và reverse engineering."
+description: Thẩm định an toàn bản quyền ứng dụng Desktop và kiểm tra độ bền chống crack/RE. Để gia cố build chống AI REA dùng blind-llm-agents.
 ---
 # Reverse Lab — Chuyên Gia Thẩm Định An Toàn Bản Quyền Ứng Dụng Desktop
 

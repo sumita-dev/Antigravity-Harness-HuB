@@ -1,3 +1,4 @@
+import ast
 import json
 import py_compile
 import sys
@@ -14,10 +15,18 @@ def audit_code_files(paths: list[str]) -> list[str]:
             continue
         low = p.name.lower()
         if low.endswith(".py"):
-            try:
-                py_compile.compile(str(p), doraise=True)
-            except py_compile.PyCompileError as e:
-                errors.append(f"[PY_SYNTAX] {p.name}: {e.msg}")
+            is_workflow = any(part.lower() == "workflows" for part in p.parts)
+            if is_workflow:
+                try:
+                    src = p.read_text(encoding="utf-8")
+                    compile(src, str(p), "exec", flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
+                except SyntaxError as e:
+                    errors.append(f"[PY_SYNTAX] {p.name}: {e}")
+            else:
+                try:
+                    py_compile.compile(str(p), doraise=True)
+                except py_compile.PyCompileError as e:
+                    errors.append(f"[PY_SYNTAX] {p.name}: {e.msg}")
         elif low.endswith(".json"):
             try:
                 json.loads(p.read_text(encoding="utf-8"))

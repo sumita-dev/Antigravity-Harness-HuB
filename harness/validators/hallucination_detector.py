@@ -56,8 +56,10 @@ SPECULATIVE_PATTERNS = [
     # Vietnamese evasions
     r"nhiều\s+khả\s+năng",
     r"khả\s+năng\s+rất\s+cao",
-    r"tin\s+tưởng\s+(?:tuyệt\s+đối)?",
-    r"theo\s+(?:kinh\s+nghiệm|quan\s+sát|góc\s+nhìn)",
+    r"tin\s+tưởng\s+tuyệt\s+đối(?:\s+(?:sẽ|rằng|là))?",
+    r"tin\s+tưởng\s+(?:tuyệt\s+đối\s+)?rằng\s+(?:code|test|hệ\s+thống|fix|bản\s+vá|chức\s+năng|module)",
+    r"theo\s+(?:kinh\s+nghiệm|góc\s+nhìn)(?:\s+(?:cá\s+nhân|thì|của\s+(?:em|tôi)))?",
+    r"theo\s+quan\s+sát(?!\s+(?:từ|trong|ở)\s+(?:log|output|trace|transcript|kết\s+quả|dữ\s+liệu|thực\s+nghiệm|màn\s+hình|devtools|console)\b)",
     r"trông\s+có\s+vẻ",
     r"không\s+thể\s+có\s+lỗi",
     r"nghĩ\s+là\s+được",
@@ -77,13 +79,12 @@ SYCOPHANCY_PATTERNS = [
     r"(?:anh|sếp|bạn)\s+(?:đã\s+)?bắt\s+(?:đúng|trúng|chuẩn)\s+bệnh",
     r"(?:anh|sếp|bạn)\s+(?:nhìn\s+nhận|phán\s+đoán|chẩn\s+đoán|bắt\s+lỗi)\s+(?:quá\s+|rất\s+|hoàn\s+toàn\s+)?(?:chuẩn|chính\s+xác)",
     r"đúng\s+hệt\s+như\s+(?:anh|sếp|bạn)\s+(?:nghĩ|nói|dự\s+đoán|nhận\s+định)",
-    # Vietnamese evasions
+    # Vietnamese evasions (direct user flattery only; avoid blocking neutral prose like 'chuyên gia bảo mật', 'phân tích sâu sắc')
     r"quá\s+thấu\s+đáo",
     r"chuẩn\s+không\s+cần\s+chỉnh",
-    r"sâu\s+sắc",
-    r"nhìn\s+thấu",
-    r"quá\s+đỉnh",
-    r"chuyên\s+gia",
+    r"(?:góc\s+nhìn|nhận\s+xét|câu\s+hỏi)\s+(?:của\s+(?:anh|sếp|bạn)\s+)?(?:quá\s+|rất\s+|thật\s+|cực\s+kỳ\s+|vô\s+cùng\s+)?sâu\s+sắc",
+    r"(?:anh|sếp|bạn)\s+(?:nhìn\s+thấu|quá\s+đỉnh|đúng\s+là\s+chuyên\s+gia|như\s+(?:một\s+)?chuyên\s+gia|quả\s+là\s+chuyên\s+gia)",
+    r"(?:quá\s+đỉnh|đúng\s+tầm\s+chuyên\s+gia)",
     r"chuẩn\s+xác\s+100%",
     # Tiếng Anh
     r"\byour\s+hypothesis\s+is\s+correct\b",
@@ -179,18 +180,19 @@ NETWORK_ROUTING_CLAIM_PATTERNS = [
     # Tiếng Việt: Các tuyên bố phủ định / lỗi điều hướng / sập hệ thống (Negative / Routing / Failure claims)
     r"(?:bị\s+)?chuyển\s+hướng\s+về",
     r"(?:\bbị\s+fallback(?:\s+về)?(?!\s+(?:sang|về|tới)?\s*(?:nhánh|local|cache|mock|default|timeout|python|pip|path|chế\s+độ|mode|thư\s+mục|file|tệp)\b)|\bfallback\s+(?:về|sang|tới|ra|to)\s+(?:\b(?:trang\s+chủ|homepage|home|root|index(?:\.html)?|404|login|url|trang|page|route|endpoint)\b|/\S*))",
-    r"(?<!\bio\s)(?<!\bi/o\s)(?<!\bstream\s)(?<!\bstdin\s)(?<!\bstdout\s)(?<!\bstderr\s)(?<!\boutput\s)(?<!\binput\s)(?<!\bpipe\s)(?<!\bluồng\s)(?:bị\s+)?\bredirect(?:\s+(?:về|sang|tới|ra))?(?!\s+(?:về|sang|tới|ra)?\s*(?:stdin|stdout|stderr|pipe|io|i/o|output|input|log|console|nul|/dev/null|luồng|đầu\s+ra|đầu\s+vào|file|tệp)\b)",
-    r"(?:mã\s+)?lỗi\s+404\b",
+    r"(?<!\bio\s)(?<!\bi/o\s)(?<!\bstream\s)(?<!\bstdin\s)(?<!\bstdout\s)(?<!\bstderr\s)(?<!\boutput\s)(?<!\binput\s)(?<!\bpipe\s)(?<!\bluồng\s)(?:(?:bị|đang\s+bị|đã\s+bị)\s+redirect(?:\s+(?:về|sang|tới|ra))?(?!\s+(?:về|sang|tới|ra)?\s*(?:stdin|stdout|stderr|pipe|io|i/o|output|input|log|console|nul|/dev/null|luồng|đầu\s+ra|đầu\s+vào|file|tệp)\b)|\bredirect(?:ed)?\s+(?:về|sang|tới)\s+(?:trang\s+chủ|homepage|root|home|login|404)\b)",
+    r"(?<!xử lý )(?<!trả về )(?<!bắt )(?:mã\s+)?lỗi\s+404\b",
     r"rewrite\s+về(?:\s+trang\s+chủ)?",
     r"không\s+truy\s+cập\s+được(?:\s+(?:trang|link|url|web|domain|site|endpoint))?",
     r"lỗi\s+(?:chuyển\s+hướng|định\s+tuyến)",
-    r"(?:mã\s+)?lỗi\s+(?:server\s+)?500\b",
+    r"(?<!xử lý )(?<!trả về )(?<!bắt )(?:mã\s+)?lỗi\s+(?:server\s+)?500\b",
+    r"\b(?:endpoint|url|link)\s+(?:`?/\S+`?|https?://\S+)\s+(?:trả\s+về|bị)\s+(?:200|301|302|401|403|404|500|502|503)\b",
     # Tiếng Anh: Negative / Routing / System Failure claims
     r"\bfallback\s+to\s+homepage\b",
     r"\bredirect(?:ed)?\s+(?:back\s+)?to\s+(?:homepage|root|home)\b",
-    r"\b404\s+not\s+found\b",
-    r"\b(?:500\s+)?server\s+error(?:\s+500)?\b",
-    r"\b500\s+internal\s+server\s+error\b",
+    r"(?<!handle )(?<!handling )(?<!custom )\b404\s+not\s+found\b",
+    r"(?<!handle )(?<!handling )\b(?:500\s+)?server\s+error(?:\s+500)?\b",
+    r"(?<!handle )(?<!handling )\b500\s+internal\s+server\s+error\b",
     r"\brouting\s+error\b",
     r"\bcannot\s+access\s+(?:page|url|link|site|endpoint)\b",
     r"\bpage\s+not\s+found\b",
@@ -336,10 +338,13 @@ BARE_SOURCE_EXTENSIONS = {
     ".py", ".pyi", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".json",
 }
 
-# Các pattern đề xuất tương lai / giả định (Proposal / Future)
+# Các pattern đề xuất tương lai / giả định / xóa tệp (Proposal / Deletion)
 PROPOSAL_PATTERNS = [
     r"\b(?:cần|sẽ|hãy|nên|muốn|dự\s+kiến|chuẩn\s+bị|kế\s+hoạch|đề\s+xuất|gợi\s+ý)\s+(?:tạo|thêm|viết|sinh|khởi\s+tạo|bổ\s+sung)\b",
     r"\b(?:tạo|thêm|viết)\s+(?:mới|file\s+mới|tệp\s+mới)\b",
+    r"\b(?:đã\s+)?(?:xóa|xoá|gỡ(?:\s+bỏ)?|loại\s+bỏ)\b",
+    r"\[(?:new|delete|deleted|removed|proposed)\]",
+    r"\b(?:proposed|deleted|removed)\b",
     r"\b(?:need|needs|needed)\s+to\s+(?:create|add|write|generate|introduce|implement|build)\b",
     r"\b(?:should|shall|will|would|could|can|plan\s+to|plans\s+to|planning\s+to|propose\s+to|suggest|suggests|recommends?)\s+(?:create|add|write|generate|introduce|implement|build)\b",
     r"\b(?:create|creating|add|adding|write|writing|generate|generating)\s+(?:a\s+)?(?:new\s+)?(?:file|module|script)\b",
@@ -347,6 +352,14 @@ PROPOSAL_PATTERNS = [
     r"\b(?:tên\s+file\s+trần|file\s+trần|bare\s+filename)\b",
     r"\b(?:được\s+bỏ\s+qua|bỏ\s+qua\s+an\s+toàn|ignored|exempt|skipped)\b",
     r"\b(?:ví\s+dụ|for\s+example|e\.g\.)\b",
+]
+
+# Các pattern ngữ cảnh tường minh cho phép miễn trừ cả path có `/` khi là đề xuất tạo mới hoặc báo cáo đã xóa
+EXPLICIT_PATH_PROPOSAL_OR_DELETION_PATTERNS = [
+    r"(?:đề\s+xuất\s+(?:tạo|thêm|viết|bổ\s+sung)|tạo\s+mới|sẽ\s+(?:tạo|thêm|viết|sinh|bổ\s+sung)|cần\s+(?:tạo|thêm|viết|bổ\s+sung)|dự\s+kiến\s+(?:tạo|thêm)|chuẩn\s+bị\s+tạo)",
+    r"(?:đã\s+(?:xóa|xoá|gỡ(?:\s+bỏ)?|loại\s+bỏ|dọn\s+sạch)|xóa\s+(?:bỏ|hẳn|file|tệp|thư\s+mục)|gỡ\s+bỏ\s+(?:file|tệp)|không\s+còn\s+tồn\s+tại)",
+    r"\[(?:new|delete|deleted|removed|proposed)\]",
+    r"\b(?:proposed|deleted|removed|to\s+be\s+created|will\s+(?:create|add|write)|plan\s+to\s+(?:create|add)|propose\s+to\s+(?:create|add))\b",
 ]
 
 # Các pattern khẳng định tồn tại / đã sửa / tham chiếu trực tiếp (Assertion / Past / Location)
@@ -381,6 +394,29 @@ def _find_bare_file_in_workspace(resolved_base: Path, filename: str) -> bool:
     except OSError:
         pass
     return False
+
+
+def _is_proposed_or_deleted_path(text: str, path_str: str) -> bool:
+    """Return True if every mention of `path_str` in `text` is framed by explicit proposal/deletion cues."""
+    if not text or not path_str:
+        return False
+    p_esc = re.escape(path_str)
+    matches = list(re.finditer(r"(?:`" + p_esc + r"`|" + p_esc + r")", text, re.IGNORECASE))
+    if not matches:
+        return False
+
+    for m in matches:
+        line_start = text.rfind("\n", 0, m.start()) + 1
+        line_end = text.find("\n", m.end())
+        if line_end == -1:
+            line_end = len(text)
+        window_start = max(line_start, m.start() - 80)
+        window_end = min(line_end, m.end() + 40)
+        snippet_lower = text[window_start:window_end].lower()
+
+        if not any(re.search(pat, snippet_lower) for pat in EXPLICIT_PATH_PROPOSAL_OR_DELETION_PATTERNS):
+            return False
+    return True
 
 
 def _is_asserted_bare_file(text: str, filename: str) -> bool:
@@ -556,7 +592,7 @@ def verify_file_paths(
                         exists = Path("/" + expanded.lstrip("/")).exists()
                 if exists:
                     verified.append(cleaned)
-                else:
+                elif not _is_proposed_or_deleted_path(text, cleaned):
                     missing.append(cleaned)
             elif has_sep:
                 if p_exp.is_absolute():
@@ -569,7 +605,7 @@ def verify_file_paths(
                     exists = (resolved_base / p_exp).exists()
                 if exists:
                     verified.append(cleaned)
-                else:
+                elif not _is_proposed_or_deleted_path(text, cleaned):
                     missing.append(cleaned)
             else:
                 # Bare filename without directory separator or file:/// URI:
@@ -966,7 +1002,24 @@ def verify_network_and_routing_claims(
     VÀ raw HTTP status output (HTTP 200, 301, 302, 404, 500,...), hoặc văn bản cung cấp khối
     Lean Evidence Tuple (### [EVIDENCE TUPLE]) hoàn chỉnh.
     """
-    text_lower = _strip_explicit_code_fences(text).lower()
+    stripped_text = _strip_explicit_code_fences(text)
+    # Ignore risk/assumption bullets unless they dominate the response (>80% anti-bypass guard)
+    non_risk_lines = [
+        ln
+        for ln in stripped_text.splitlines()
+        if not re.match(
+            r"^\s*[-*]\s*(?:\*\*)?(?:Rủi\s+ro|Giả\s+định|Risk|Assumption)s?(?:\*\*)?\s*:",
+            ln,
+            re.IGNORECASE,
+        )
+    ]
+    non_risk_text = "\n".join(non_risk_lines)
+    if non_risk_text.strip() and len(non_risk_text.strip()) >= 0.2 * len(stripped_text.strip()):
+        effective_text = non_risk_text
+    else:
+        effective_text = stripped_text
+
+    text_lower = effective_text.lower()
     claims_found: List[str] = []
 
     for pattern in NETWORK_ROUTING_CLAIM_PATTERNS:

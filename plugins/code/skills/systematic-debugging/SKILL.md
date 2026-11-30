@@ -1,6 +1,6 @@
 ---
 name: systematic-debugging
-description: "Chẩn đoán và sửa lỗi bài bản theo 4 pha cô lập nguyên nhân gốc rễ kết hợp Multi-Hop Agentic RAG."
+description: Chẩn đoán và sửa bug bài bản theo 4 pha cô lập nguyên nhân gốc rễ. Điều tra sâu trace/race condition/git regression trước khi sửa dùng forensics.
 ---
 # Systematic Debugging
 

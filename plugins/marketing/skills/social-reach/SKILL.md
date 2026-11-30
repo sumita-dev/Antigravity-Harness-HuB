@@ -1,6 +1,6 @@
 ---
 name: social-reach
-description: "Trinh sát đa nền tảng (X, YouTube, Reddit, Bilibili, XHS) và thu thập dữ liệu web."
+description: Trinh sát đa nền tảng (X, YouTube, Reddit, Bilibili, XHS) và thu thập web bằng CLI/script workspace; bổ trợ hoặc thay thế khi không dùng agent-reach.
 ---
 # Social Reach — Trinh Sát Đa Nền Tảng Mạng Xã Hội & Web (`/social-reach`)
 

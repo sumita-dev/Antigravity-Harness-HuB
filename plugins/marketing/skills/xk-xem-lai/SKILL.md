@@ -1,6 +1,6 @@
 ---
 name: xk-xem-lai
-description: Bước 5 trong bộ skill "Xây kênh sau giờ làm" của Duy Muối. Sau khi người mới đăng 10–15 video đầu, đọc số liệu từng video (view, thời gian xem trung bình, tỷ lệ xem hết, like, bình luận, lưu, follow) và bình luận thật, chỉ ra tuyến nào đi tiếp, khuôn nào giữ, video nào bỏ, bình luận hỏi gì, đã tới lúc bật hướng ra tiền chưa, rồi cập nhật hồ sơ kênh và lên mạch 15 video tiếp. Chưa tới 10 video mà hỏi "sao video ít view" thì dùng chế độ "Hỏi 1 video" (xem 1 video, đưa 1 việc sửa). Dùng khi người dùng nói "xem lại kênh", "đăng được 10 video rồi", "sao video ít view", "kênh mình có đi đúng không", "tháng này nên đổi gì". Chưa có hồ sơ kênh thì xk-dinh-huong; cần ý tưởng mới thì xk-y-tuong.
+description: 'Bước 5 Xây kênh sau giờ làm: đọc số liệu & bình luận sau 10–15 video đầu (hoặc 1 video ít view), lọc tuyến/khuôn và lên mạch 15 video tiếp. Chưa có hồ sơ dùng xk-dinh-huong.'
 ---
 
 # Bước 5. Xem lại sau 10–15 video

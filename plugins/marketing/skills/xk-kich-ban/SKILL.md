@@ -1,6 +1,6 @@
 ---
 name: xk-kich-ban
-description: Bước 3 trong bộ skill "Xây kênh sau giờ làm" của Duy Muối. Viết kịch bản cho 1 video ngắn của người mới (nói trước camera, vlog một việc, POV, trả lời bình luận, bán hàng nhẹ) kèm chữ trên video (tiêu đề, chữ chú thích), danh sách cảnh cần quay theo nguồn lực thật, caption và hashtag. Dùng khi người dùng nói "viết kịch bản", "viết kịch bản video số 3", "lời thoại video này", "chữ trên video ghi gì", "viết caption", "câu mở đầu sao cho giữ người", "danh sách cảnh cần quay". Chưa có hồ sơ kênh thì xk-dinh-huong; chưa có ý tưởng thì xk-y-tuong; quay xong cần edit thì xk-edit.
+description: 'Bước 3 Xây kênh sau giờ làm: viết kịch bản, chữ màn hình, cảnh quay và caption cho 1 video ngắn người mới. Kịch bản storytelling/chuyển đổi sâu dùng short-video-storytelling.'
 ---
 
 # Bước 3. Kịch bản, chữ trên video, cảnh quay, caption

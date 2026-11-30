@@ -5,9 +5,16 @@ from harness.policy import resolve_runtime_policy
 def test_explicit_tier_resolves_config_model_without_claiming_native_enforcement():
     policy = resolve_runtime_policy('qa_auditor', metadata={'model': 'flash', 'enable_subagent_tools': False})
     assert policy['model_tier'] == 'flash'
-    assert policy['model_preference'] == 'Gemini 3.8 Flash'
+    assert policy['model_preference'] == 'flash'
     assert policy['enforcement'] == 'DECLARED'
     assert policy['allow_nested_subagents'] is False
+
+    qa_lite = resolve_runtime_policy('qa_auditor', metadata={'model': 'flash_lite', 'enable_subagent_tools': False})
+    assert qa_lite['model_tier'] == 'flash'
+
+    critic_policy = resolve_runtime_policy('code_critic', metadata={'model': 'inherit', 'enable_subagent_tools': False})
+    assert critic_policy['model_tier'] == 'inherit'
+    assert critic_policy['model_preference'] == 'inherit'
 
 
 def test_metadata_mismatch_and_unknown_role_fail_explicitly():
@@ -23,7 +30,7 @@ def test_dispatch_export_uses_resolved_app_model_policy():
     path = Path(__file__).resolve().parents[1] / 'agents/app/qa_auditor.md'
     data = parse_agent_file(path)
     assert data['model'] == 'flash'
-    assert data['model_preference'] == 'Gemini 3.8 Flash'
+    assert data['model_preference'] == 'flash'
     assert data['runtime_policy']['enforcement'] == 'DECLARED'
 
 

@@ -49,16 +49,16 @@ def _run_hook_cli(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def test_hooks_json_registers_pre_handoff_verification_hook() -> None:
-    """Both .agent/hooks.json and .agents/hooks.json must register unified_stop_pipeline.py under Stop."""
-    for rel_path in (".agent/hooks.json", ".agents/hooks.json"):
-        hooks_path = REPO_ROOT / rel_path
-        assert hooks_path.is_file(), f"Missing {rel_path}"
-        data = json.loads(hooks_path.read_text(encoding="utf-8"))
-        stop_hooks = data.get("auto-code-harvester", {}).get("Stop", [])
-        commands = [h.get("command", "") for h in stop_hooks if isinstance(h, dict)]
-        assert any("scripts/unified_stop_pipeline.py" in cmd for cmd in commands), (
-            f"scripts/unified_stop_pipeline.py not registered in {rel_path}"
-        )
+    """.agents/hooks.json must register unified_stop_pipeline.py under Stop and .agent/ must not exist."""
+    assert not (REPO_ROOT / ".agent").exists()
+    hooks_path = REPO_ROOT / ".agents/hooks.json"
+    assert hooks_path.is_file(), "Missing .agents/hooks.json"
+    data = json.loads(hooks_path.read_text(encoding="utf-8"))
+    stop_hooks = data.get("auto-code-harvester", {}).get("Stop", [])
+    commands = [h.get("command", "") for h in stop_hooks if isinstance(h, dict)]
+    assert any("scripts/unified_stop_pipeline.py" in cmd for cmd in commands), (
+        "scripts/unified_stop_pipeline.py not registered in .agents/hooks.json"
+    )
 
 
 def test_scenario_1_hook_blocks_unresolved_test_failure_in_transcript(tmp_path: Path) -> None:
@@ -600,3 +600,21 @@ def test_scenario_9_exempt_paths_do_not_trigger_verification_or_queue_tests(
     }
     res = _run_hook_cli(payload)
     assert res == {"decision": "allow"}
+
+
+def test_scenario_10_workflows_top_level_await_allowed(tmp_path: Path) -> None:
+    """Mutating workflows/*.py with top-level await must NOT fail D1 syntax compilation."""
+    from scripts.verify_before_handoff_hook import _audit_loose_mutated_files
+
+    wf_dir = tmp_path / "workflows"
+    wf_dir.mkdir(parents=True)
+    wf_file = wf_dir / "app_triad.py"
+    wf_file.write_text(
+        "async def run_app_triad():\n"
+        "    return {'ok': True}\n\n"
+        "result = await run_app_triad()\n",
+        encoding="utf-8",
+    )
+
+    violations = _audit_loose_mutated_files([str(wf_file)], tmp_path)
+    assert violations == [], f"Unexpected violations on workflows/ top-level await: {violations}"

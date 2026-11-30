@@ -447,12 +447,26 @@ class ADKLiveRunner:
         mock_verdict: str = "APPROVE",
         auto_distill: bool = False,
         metadata: Optional[dict[str, Any]] = None,
+        allow_simulation: bool = False,
     ) -> dict[str, Any]:
-        """Execute task through ADK Live Runner and record trajectory in TrajectoryStore."""
+        """Execute task through ADK Live Runner and record trajectory in TrajectoryStore.
+
+        Zero-Mock-in-Live invariant:
+        - When `allow_simulation=False` (default for `--live`) and no real live ADK
+          client execution is wired, fail closed with `RuntimeError("LIVE_ADK_UNAVAILABLE: ...")`.
+        - When `allow_simulation=True` (explicit `--simulate` / dry-run), record simulated
+          workflow events and ALWAYS label `"execution_mode": "simulated"` (never `"live"`).
+        """
+        if not allow_simulation:
+            raise RuntimeError(
+                "LIVE_ADK_UNAVAILABLE: Real google.adk runtime client is not configured; "
+                "pass allow_simulation=True or --simulate for dry-run"
+            )
+
         resolved_task_id = task_id or f"adk-{uuid.uuid4().hex[:12]}"
         resolved_branch, workflow_type = self.classify_branch(task_description, branch)
 
-        # 1. Execute workflow based on branch
+        # 1. Execute deterministic simulated workflow based on branch
         if resolved_branch == "marketing":
             events, verdict = self.run_marketing_sequential(
                 task_description=task_description,
@@ -479,9 +493,9 @@ class ADKLiveRunner:
             )
 
         # 3. Assemble and save full trajectory record
-        meta = metadata or {}
+        meta = dict(metadata) if metadata else {}
         meta["workflow_type"] = workflow_type
-        meta["execution_mode"] = "live" if self._adk_available else "dry-run"
+        meta["execution_mode"] = "simulated"
         meta["adk_available"] = self._adk_available
 
         trajectory = self.adapter.save_adk_trajectory(
@@ -499,7 +513,7 @@ class ADKLiveRunner:
             "branch": resolved_branch,
             "workflow_type": workflow_type,
             "task_description": task_description,
-            "execution_mode": "live" if self._adk_available else "dry-run",
+            "execution_mode": "simulated",
             "verdict": verdict,
             "critique_rounds": rounds,
             "events_count": len(events),

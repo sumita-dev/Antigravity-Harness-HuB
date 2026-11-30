@@ -18,7 +18,8 @@ import sys
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set
+import re
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 # Đảm bảo UTF-8 cho Windows console
 if hasattr(sys.stdout, "reconfigure"):
@@ -31,7 +32,6 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 # Cấu hình Dead-man Switch theo phân tầng test/task
 FAST_TIER_TIMEOUT = 45   # 45 giây cho fast-tier / smoke checks
 FULL_TIER_TIMEOUT = 240  # 240 giây cho full test suite / batch tasks
-import time
 
 
 def get_deadman_timeout(tier: str = "full") -> int:
@@ -152,16 +152,76 @@ class SubagentGuard:
         all_subagents = self.list_active_subagents()
         return [sa for sa in all_subagents if sa.is_orphaned]
 
+    @staticmethod
+    def _extract_lock_pid(lock_path: Path) -> Optional[int]:
+        """Extract owner PID from a lock file if recorded (JSON, pid=N, or bare integer)."""
+        try:
+            raw = lock_path.read_text(encoding="utf-8", errors="ignore").strip()
+        except OSError:
+            return None
+        if not raw:
+            return None
+        if raw.isdigit():
+            pid_val = int(raw)
+            return pid_val if pid_val > 0 else None
+        if raw.startswith("{"):
+            try:
+                parsed = json.loads(raw)
+                if isinstance(parsed, dict) and isinstance(parsed.get("pid"), int) and parsed["pid"] > 0:
+                    return parsed["pid"]
+            except Exception:
+                pass
+        m = re.search(r"(?i)\bpid\s*[:=]\s*(\d+)\b", raw)
+        if m:
+            pid_val = int(m.group(1))
+            return pid_val if pid_val > 0 else None
+        return None
+
+    @staticmethod
+    def _is_pid_alive(pid: int) -> bool:
+        """Check whether a process with the given PID is currently alive."""
+        if pid <= 0:
+            return False
+        try:
+            import psutil
+
+            if not psutil.pid_exists(pid):
+                return False
+            proc = psutil.Process(pid)
+            return proc.is_running() and proc.status() != psutil.STATUS_ZOMBIE
+        except ImportError:
+            try:
+                os.kill(pid, 0)
+                return True
+            except OSError:
+                return False
+        except Exception:
+            return False
+
+    def _is_lock_safe_to_unlink(self, lock_path: Path) -> bool:
+        """Return False if the lock file belongs to a currently live PID; True if orphan/stale."""
+        owner_pid = self._extract_lock_pid(lock_path)
+        if owner_pid is not None and self._is_pid_alive(owner_pid):
+            return False
+        return True
+
     def scan_orphan_locks(self) -> List[Path]:
-        """Quét các file .lock mồ côi trong .brain/."""
+        """Quét các file .lock mồ côi trong .brain/ (bỏ qua lock thuộc PID đang sống)."""
         locks: List[Path] = []
+        seen: Set[Path] = set()
         for workflow_dir in [
             self.repo_root / ".brain" / "app_workflows",
             self.repo_root / ".brain" / "marketing_workflows",
             self.repo_root / ".brain",
         ]:
             if workflow_dir.is_dir():
-                locks.extend(workflow_dir.glob("*.lock"))
+                for candidate in workflow_dir.glob("*.lock"):
+                    resolved = candidate.resolve()
+                    if resolved in seen:
+                        continue
+                    seen.add(resolved)
+                    if self._is_lock_safe_to_unlink(candidate):
+                        locks.append(candidate)
         return locks
 
     def cleanup_subagents(

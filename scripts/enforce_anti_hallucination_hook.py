@@ -46,6 +46,8 @@ OTHER_HOOK_MARKERS = (
     GUARD_MARKER,
     "[PRE-HANDOFF-GATE]",
     "[TRIAD-PROCESS-GATE]",
+    "[AUTO-SKILL-ROUTER]",
+    "[UNIVERSAL HARD GATE BLOCKED",
     "[AUTONOMOUS SKILL & TRIAD ROUTER]",
     "[ESCALATED_HARD_STOP]",
 )
@@ -106,7 +108,22 @@ NON_COMMAND_TOOL_NAMES = {
     "manage_subagents",
     "manage_task",
     "schedule",
+    "update_focus",
+    "update_steps",
+    "run_workflow",
+    "call_mcp_tool",
+    "search_marketplace",
+    "list_plugin_accounts",
+    "list_resources",
+    "read_resource",
+    "swarm",
+    "define_subagent",
 }
+
+BG_TASK_COMPLETION_RE = re.compile(
+    r"(?:Task\s+id\s+\S+\s+finished|Background\s+task\s+[^\r\n]*finished|finished\s+with\s+result:)",
+    re.IGNORECASE,
+)
 
 VERIFICATION_CMD_RE = re.compile(
     r"(?:^|[;&|]\s*|\s|[\\/\"'])"
@@ -261,6 +278,36 @@ def _qualifies_for_verification_log(
     return bool(CANONICAL_TEST_PASS_RE.search(output_text or ""))
 
 
+def _pop_matching_pending_call(
+    pending_tool_calls: list[tuple[str, str]],
+    step_text: str,
+) -> tuple[str, str]:
+    """Content-aware pairing for GENERIC tool result steps instead of blind FIFO pop(0)."""
+    if not pending_tool_calls:
+        return ("", "")
+
+    looks_like_cmd = bool(
+        step_text
+        and (
+            "Command exited with code" in step_text
+            or "Tool is running as a background task" in step_text
+            or "Command output:" in step_text
+        )
+    )
+    if looks_like_cmd:
+        for idx, (tc_name, cmd_str) in enumerate(pending_tool_calls):
+            norm = tc_name.rsplit(":", 1)[-1].strip() if tc_name else ""
+            if norm in COMMAND_TOOL_NAMES or bool(cmd_str):
+                return pending_tool_calls.pop(idx)
+    else:
+        for idx, (tc_name, cmd_str) in enumerate(pending_tool_calls):
+            norm = tc_name.rsplit(":", 1)[-1].strip() if tc_name else ""
+            if norm in NON_COMMAND_TOOL_NAMES and not cmd_str:
+                return pending_tool_calls.pop(idx)
+
+    return pending_tool_calls.pop(0)
+
+
 def extract_turn_context_detailed(steps: list[dict[str, Any]]) -> dict[str, Any]:
     """Extract current turn steps, retry count, latest planner response, verification logs, and API logs."""
     last_user_idx = -1
@@ -278,6 +325,7 @@ def extract_turn_context_detailed(steps: list[dict[str, Any]]) -> dict[str, Any]
     has_code_mutation = False
     calls_ask_question = False
     has_escalated_hard_stop = False
+    had_verification_cmd = False
 
     for step in turn_steps:
         step_type = str(step.get("type") or "")
@@ -328,6 +376,8 @@ def extract_turn_context_detailed(steps: list[dict[str, Any]]) -> dict[str, Any]
                     )
                     if tc_name.rsplit(":", 1)[-1] in COMMAND_TOOL_NAMES or cmd_str:
                         pending_tool_calls.append((tc_name or "run_command", cmd_str))
+                        if cmd_str and VERIFICATION_CMD_RE.search(cmd_str):
+                            had_verification_cmd = True
                     elif tc_name:
                         pending_tool_calls.append((tc_name, ""))
 
@@ -381,11 +431,19 @@ def extract_turn_context_detailed(steps: list[dict[str, Any]]) -> dict[str, Any]
         if any(m in combined_meta for m in OTHER_HOOK_MARKERS):
             continue
 
-        # SubAgent Reactive Wakeup or system messages
+        # SubAgent Reactive Wakeup or Antigravity 2.0 background run_command completions
         if step_type == "SYSTEM_MESSAGE" or source == "SYSTEM":
             if content.strip():
                 api_chunks.append(content.strip())
-                if (
+                is_bg_task_completion = bool(BG_TASK_COMPLETION_RE.search(content))
+                if is_bg_task_completion and not NON_ZERO_EXIT_RE.search(content):
+                    if CANONICAL_TEST_PASS_RE.search(content) or (
+                        SUBAGENT_EXIT_ZERO_RE.search(content)
+                        and (VERIFICATION_RUNNER_RE.search(content) or had_verification_cmd)
+                    ):
+                        verification_chunks.append(content.strip())
+                        verification_chunks.append("Command exited with code 0")
+                elif (
                     "[Message]" in content
                     and VERIFICATION_RUNNER_RE.search(content)
                     and (
@@ -430,11 +488,6 @@ def extract_turn_context_detailed(steps: list[dict[str, Any]]) -> dict[str, Any]
             pending_tool_calls = []
             continue
 
-        tc_name, cmd_str = pending_tool_calls.pop(0) if pending_tool_calls else ("", "")
-        step_cmd = _clean_arg_val(step.get("command") or step.get("CommandLine") or "")
-        if step_cmd:
-            cmd_str = step_cmd
-
         step_chunks: list[str] = []
         for field_name in ("content", "output", "stdout", "stderr", "response", "result"):
             val = step.get(field_name)
@@ -442,6 +495,12 @@ def extract_turn_context_detailed(steps: list[dict[str, Any]]) -> dict[str, Any]
                 step_chunks.append(val.strip())
 
         step_text = "\n".join(step_chunks)
+        tc_name, cmd_str = _pop_matching_pending_call(pending_tool_calls, step_text)
+        step_cmd = _clean_arg_val(step.get("command") or step.get("CommandLine") or "")
+        if step_cmd:
+            cmd_str = step_cmd
+            if VERIFICATION_CMD_RE.search(step_cmd):
+                had_verification_cmd = True
         raw_ec = step.get("exit_code") if "exit_code" in step else step.get("returncode")
         explicit_ec = (
             int(raw_ec) if isinstance(raw_ec, int) and not isinstance(raw_ec, bool) else None
@@ -524,21 +583,6 @@ def evaluate_transcript(
     if ctx.get("has_escalated_hard_stop"):
         return {"decision": "allow"}
 
-    if execution_num > max_retries or ctx["retry_count"] >= max_retries:
-        return {
-            "decision": "continue",
-            "reason": (
-                f"[ESCALATED_HARD_STOP] Cầu dao ngắt mạch đã kích hoạt sau {max_retries} lần cảnh báo "
-                "không sửa được vi phạm thực chứng. Khóa toàn bộ quyền tự trị. "
-                "Yêu cầu Quản đốc xuất trình báo cáo vi phạm trực tiếp cho Sếp."
-            ),
-            "system_instruction": (
-                f"[ESCALATED_HARD_STOP] Cầu dao ngắt mạch đã kích hoạt sau {max_retries} lần cảnh báo "
-                "không sửa được vi phạm thực chứng. Khóa toàn bộ quyền tự trị. "
-                "Yêu cầu Quản đốc xuất trình báo cáo vi phạm trực tiếp cho Sếp."
-            ),
-        }
-
     latest_response = ctx["latest_response"]
     if not latest_response or not latest_response.strip():
         return {"decision": "allow"}
@@ -553,6 +597,19 @@ def evaluate_transcript(
         turn_steps=ctx["turn_steps"],
         has_code_mutation=ctx.get("has_code_mutation", False),
     )
+
+    if audit_res.verdict == "APPROVE":
+        return {"decision": "allow"}
+
+    if execution_num > max_retries or ctx["retry_count"] >= max_retries:
+        return {
+            "decision": "continue",
+            "reason": (
+                f"[ESCALATED_HARD_STOP] Cầu dao ngắt mạch đã kích hoạt sau {max_retries} lần cảnh báo "
+                "không sửa được vi phạm thực chứng. Khóa toàn bộ quyền tự trị. "
+                "Yêu cầu Quản đốc xuất trình báo cáo vi phạm trực tiếp cho Sếp."
+            ),
+        }
 
     if audit_res.verdict == "REJECT":
         if getattr(audit_res, "has_mutation_without_test", False):

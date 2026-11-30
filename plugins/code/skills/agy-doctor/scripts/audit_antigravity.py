@@ -55,12 +55,13 @@ def find_repo_root(start_dir: Optional[Path] = None) -> Path:
 # Bảng ngưỡng mặc định (chuẩn Antigravity 2.0 & Harness)
 MAX_GEMINI_BYTES = 24 * 1024  # 24,576 bytes (24KB)
 MAX_GLOBAL_GEMINI_BYTES = 8 * 1024  # 8,192 bytes (8KB)
-TRANSCRIPT_YELLOW_BYTES = 200 * 1024  # 200 KB
-TRANSCRIPT_RED_BYTES = 250 * 1024  # 250 KB
+TRANSCRIPT_YELLOW_BYTES = 600 * 1024  # 600 KB
+TRANSCRIPT_RED_BYTES = 1024 * 1024  # 1 MB
 TRANSCRIPT_YELLOW_TURNS = 35
 TRANSCRIPT_RED_TURNS = 40
-TRANSCRIPT_YELLOW_TOKENS = 150_000
-TRANSCRIPT_RED_TOKENS = 200_000
+TRANSCRIPT_YELLOW_TOKENS = 350_000
+TRANSCRIPT_RED_TOKENS = 550_000
+TRANSCRIPT_STALE_SECONDS = 3600
 MAX_SESSIONS_BYTES = 500 * 1024 * 1024  # 500 MB
 MAX_BRAIN_BYTES = 500 * 1024 * 1024  # 500 MB
 LOCK_STUCK_AGE_SECONDS = 1800  # 30 phút
@@ -641,9 +642,73 @@ class AntigravityDoctor:
     # -------------------------------------------------------------------------
     # TRỤ CỘT 3: Ngân sách Ngữ Cảnh & Telemetry
     # -------------------------------------------------------------------------
+    @staticmethod
+    def _load_session_thresholds() -> Dict[str, int]:
+        thresholds: Dict[str, int] = {
+            "yellow_bytes": TRANSCRIPT_YELLOW_BYTES,
+            "red_bytes": TRANSCRIPT_RED_BYTES,
+            "yellow_turns": TRANSCRIPT_YELLOW_TURNS,
+            "red_turns": TRANSCRIPT_RED_TURNS,
+            "yellow_tokens": TRANSCRIPT_YELLOW_TOKENS,
+            "red_tokens": TRANSCRIPT_RED_TOKENS,
+            "stale_seconds": TRANSCRIPT_STALE_SECONDS,
+        }
+        ref_path = SKILL_DIR / "references" / "health-thresholds.json"
+        if not ref_path.is_file():
+            return thresholds
+        try:
+            with open(ref_path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            st = data.get("session_telemetry", {})
+            green = st.get("green", {})
+            yellow = st.get("yellow", {})
+            red = st.get("red", {})
+
+            if "max_bytes_fallback" in green:
+                thresholds["yellow_bytes"] = int(green["max_bytes_fallback"])
+            elif "min_bytes_fallback" in yellow:
+                thresholds["yellow_bytes"] = int(yellow["min_bytes_fallback"]) - 1
+            if "min_bytes_fallback" in red:
+                thresholds["red_bytes"] = int(red["min_bytes_fallback"])
+
+            if "max_tokens" in green:
+                thresholds["yellow_tokens"] = int(green["max_tokens"])
+            elif "min_tokens" in yellow:
+                thresholds["yellow_tokens"] = int(yellow["min_tokens"]) - 1
+            if "min_tokens" in red:
+                thresholds["red_tokens"] = int(red["min_tokens"])
+
+            if "max_turns" in green:
+                thresholds["yellow_turns"] = int(green["max_turns"])
+            elif "min_turns" in yellow:
+                thresholds["yellow_turns"] = int(yellow["min_turns"]) - 1
+            if "min_turns" in red:
+                thresholds["red_turns"] = int(red["min_turns"]) - 1
+
+            if "stale_session_seconds" in st:
+                thresholds["stale_seconds"] = int(st["stale_session_seconds"])
+        except Exception:
+            pass
+        return thresholds
+
+    @staticmethod
+    def _transcript_has_user_input(path: Path) -> bool:
+        try:
+            with open(path, "r", encoding="utf-8", errors="replace") as f:
+                for idx, line in enumerate(f):
+                    if idx >= 50:
+                        break
+                    if "USER_INPUT" in line or "USER_EXPLICIT" in line:
+                        return True
+        except Exception:
+            pass
+        return False
+
     def audit_pillar_3_context_telemetry(self) -> PillarResult:
         title = "Trụ Cột 3: Ngân Sách Ngữ Cảnh & Telemetry"
         items: List[HealthCheckItem] = []
+        th = self._load_session_thresholds()
+        is_subagent = False
 
         # 3.1 Dò tìm transcript đang hoạt động
         transcript_path: Optional[Path] = None
@@ -663,10 +728,17 @@ class AntigravityDoctor:
                         transcripts.extend(list(bdir.glob("**/transcript*.jsonl")))
             if transcripts:
                 transcripts.sort(key=lambda p: p.stat().st_mtime, reverse=True)
-                transcript_path = transcripts[0]
+                for candidate in transcripts[:15]:
+                    if self._transcript_has_user_input(candidate):
+                        transcript_path = candidate
+                        break
+                if transcript_path is None:
+                    transcript_path = transcripts[0]
+                    is_subagent = True
 
         if transcript_path and transcript_path.exists():
-            size_bytes = transcript_path.stat().st_size
+            stat_info = transcript_path.stat()
+            size_bytes = stat_info.st_size
 
             # Đếm turns/steps và theo dõi CHECKPOINT / token telemetry
             has_checkpoint = False
@@ -707,41 +779,74 @@ class AntigravityDoctor:
 
             effective_bytes = post_cp_bytes if has_checkpoint else size_bytes
             size_kb = effective_bytes / 1024.0
-            turns = post_cp_user_turns if post_cp_user_turns > 0 else post_cp_steps
+            user_turns = post_cp_user_turns
+            if user_turns > 0:
+                is_subagent = False
+            else:
+                is_subagent = True
 
+            red_reasons: List[str] = []
+            yellow_reasons: List[str] = []
+
+            if active_prompt_tokens > 0:
+                if active_prompt_tokens >= th["red_tokens"]:
+                    red_reasons.append(f"{active_prompt_tokens:,} tokens (>={th['red_tokens']:,})")
+                elif active_prompt_tokens > th["yellow_tokens"]:
+                    yellow_reasons.append(f"{active_prompt_tokens:,} tokens (>{th['yellow_tokens']:,})")
+            else:
+                if effective_bytes >= th["red_bytes"]:
+                    red_reasons.append(f"{size_kb:.1f} KB (>={th['red_bytes'] // 1024}KB)")
+                elif effective_bytes > th["yellow_bytes"]:
+                    yellow_reasons.append(f"{size_kb:.1f} KB (>{th['yellow_bytes'] // 1024}KB)")
+
+            if user_turns > th["red_turns"]:
+                red_reasons.append(f"{user_turns} user_turns (>{th['red_turns']})")
+            elif user_turns > th["yellow_turns"]:
+                yellow_reasons.append(f"{user_turns} user_turns (>{th['yellow_turns']})")
+
+            is_stale = (time.time() - stat_info.st_mtime) > th["stale_seconds"]
             token_suffix = f", {active_prompt_tokens:,} tokens" if active_prompt_tokens > 0 else ""
             cp_note = " (post-checkpoint)" if has_checkpoint else ""
-            metric_str = f"{size_kb:.1f} KB, {turns} turns{token_suffix}{cp_note}"
+            subagent_note = " [subagent]" if is_subagent else ""
+            metric_str = f"{size_kb:.1f} KB, {user_turns} user_turns ({post_cp_steps} steps){token_suffix}{cp_note}{subagent_note}"
 
-            if (
-                effective_bytes > TRANSCRIPT_RED_BYTES
-                or turns > TRANSCRIPT_RED_TURNS
-                or active_prompt_tokens > TRANSCRIPT_RED_TOKENS
-            ):
-                items.append(
-                    HealthCheckItem(
-                        name="active_transcript_telemetry",
-                        status="ATTENTION",
-                        message=(
-                            f"Transcript RED: {size_kb:.1f} KB (>250KB), {turns} turns (>40)"
-                            f"{token_suffix}{cp_note}. Nguy cơ mờ ngữ cảnh nghiêm trọng!"
-                        ),
-                        metric=metric_str,
-                        advisory="[ADVISORY] Kích hoạt Session Rollover khẩn cấp: xuất _session-handoff.md và gõ /compact.",
+            if red_reasons:
+                reason_str = ", ".join(red_reasons)
+                if is_stale:
+                    items.append(
+                        HealthCheckItem(
+                            name="active_transcript_telemetry",
+                            status="OBSERVE",
+                            message=(
+                                f"Transcript RED (phiên cũ >{th['stale_seconds'] // 60} phút): {reason_str}"
+                                f"{cp_note}{subagent_note}. Đã hạ mức cảnh báo."
+                            ),
+                            metric=metric_str,
+                            advisory="[ADVISORY] Phiên cũ vượt ngưỡng nhưng đã không hoạt động quá lâu; có thể bỏ qua hoặc dọn dẹp.",
+                        )
                     )
-                )
-            elif (
-                effective_bytes > TRANSCRIPT_YELLOW_BYTES
-                or turns > TRANSCRIPT_YELLOW_TURNS
-                or active_prompt_tokens > TRANSCRIPT_YELLOW_TOKENS
-            ):
+                else:
+                    items.append(
+                        HealthCheckItem(
+                            name="active_transcript_telemetry",
+                            status="ATTENTION",
+                            message=(
+                                f"Transcript RED: {reason_str}{cp_note}{subagent_note}. "
+                                "Nguy cơ mờ ngữ cảnh nghiêm trọng!"
+                            ),
+                            metric=metric_str,
+                            advisory="[ADVISORY] Kích hoạt Session Rollover khẩn cấp: xuất _session-handoff.md và gõ /compact.",
+                        )
+                    )
+            elif yellow_reasons:
+                reason_str = ", ".join(yellow_reasons)
                 items.append(
                     HealthCheckItem(
                         name="active_transcript_telemetry",
                         status="OBSERVE",
                         message=(
-                            f"Transcript YELLOW: {size_kb:.1f} KB (>200KB), {turns} turns (>35)"
-                            f"{token_suffix}{cp_note}. Khuyến nghị chuẩn bị cắt phiên."
+                            f"Transcript YELLOW: {reason_str}{cp_note}{subagent_note}. "
+                            "Khuyến nghị chuẩn bị cắt phiên."
                         ),
                         metric=metric_str,
                         advisory="[ADVISORY] Ngữ cảnh sắp chạm trần: hoàn tất task hiện tại hoặc gõ /compact để giải phóng bộ nhớ.",
@@ -752,7 +857,7 @@ class AntigravityDoctor:
                     HealthCheckItem(
                         name="active_transcript_telemetry",
                         status="OPTIMAL",
-                        message=f"Transcript GREEN: {size_kb:.1f} KB, {turns} turns{token_suffix}{cp_note}. Ngữ cảnh hoàn toàn an toàn.",
+                        message=f"Transcript GREEN: {metric_str}. Ngữ cảnh hoàn toàn an toàn.",
                         metric=metric_str,
                     )
                 )
@@ -762,7 +867,7 @@ class AntigravityDoctor:
                     name="active_transcript_telemetry",
                     status="OPTIMAL",
                     message="Không tìm thấy file transcript hoạt động cũ (coi như phiên mới/sạch).",
-                    metric="0 KB, 0 turns",
+                    metric="0 KB, 0 user_turns (0 steps)",
                 )
             )
 

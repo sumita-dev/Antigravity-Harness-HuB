@@ -47,15 +47,15 @@ def _run_hook_cli(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def test_hooks_json_registers_triad_process_hook_at_stop_3() -> None:
-    """Verify Stop registers unified_stop_pipeline.py (timeout 60) running all 4 Stop gates."""
-    for rel in (".agent/hooks.json", ".agents/hooks.json"):
-        cfg_path = REPO_ROOT / rel
-        data = json.loads(cfg_path.read_text(encoding="utf-8"))
-        stop_list = data["auto-code-harvester"]["Stop"]
-        assert len(stop_list) == 1
-        normalized_cmd = stop_list[0]["command"].replace("\\", "/")
-        assert "scripts/unified_stop_pipeline.py" in normalized_cmd
-        assert stop_list[0]["timeout"] == 60
+    """Verify .agents/hooks.json registers unified_stop_pipeline.py (timeout 60) and .agent/ is removed."""
+    assert not (REPO_ROOT / ".agent").exists()
+    cfg_path = REPO_ROOT / ".agents/hooks.json"
+    data = json.loads(cfg_path.read_text(encoding="utf-8"))
+    stop_list = data["auto-code-harvester"]["Stop"]
+    assert len(stop_list) == 1
+    normalized_cmd = stop_list[0]["command"].replace("\\", "/")
+    assert "scripts/unified_stop_pipeline.py" in normalized_cmd
+    assert stop_list[0]["timeout"] == 60
 
 
 def test_clean_arg_val_unwraps_double_encoded_json_strings() -> None:
@@ -534,7 +534,7 @@ def test_rule_1_11_allows_critic_inherit_blocks_qa_inherit(tmp_path: Path) -> No
         ],
     )
     res_qa_block = _run_hook_cli({"transcriptPath": str(t_qa_inherit), "terminationReason": "NO_TOOL_CALL"})
-    assert res_qa_block["decision"] == "block"
+    assert res_qa_block["decision"] == "continue"
     assert "Model='inherit'" in res_qa_block["reason"]
     assert "QA Auditor" in res_qa_block["reason"]
 
@@ -571,8 +571,8 @@ def test_rule_1_11_blocks_critic_flash_or_flash_lite_allows_inherit(
         ],
     )
     res_block = _run_hook_cli({"transcriptPath": str(t_bad), "terminationReason": "NO_TOOL_CALL"})
-    assert res_block["decision"] == "block"
-    assert "Quy tắc 1.11" in res_block["reason"]
+    assert res_block["decision"] == "continue"
+    assert "Quy tắc 1.9" in res_block["reason"]
     assert f"Model='{bad_model}'" in res_block["reason"]
     assert "Model='inherit'" in res_block["reason"]
 
@@ -725,7 +725,7 @@ def test_gap1_dr03_subagent_report_path_must_be_read_by_orchestrator(tmp_path: P
         {"transcriptPath": str(t_unread), "workspacePaths": [str(tmp_path)], "terminationReason": "NO_TOOL_CALL"}
     )
     assert res_unread["decision"] == "continue"
-    assert "Quy tắc 1.12" in res_unread["reason"]
+    assert "Quy tắc 1.10" in res_unread["reason"]
     assert "qa_report.md" in res_unread["reason"]
 
     # 2. Reading report allows handoff
@@ -1018,7 +1018,7 @@ def test_fix_b_edge_case_schedule_before_subagent_without_run_command_flagged(tm
         ],
     )
     res = _run_hook_cli({"transcriptPath": str(t_sched_no_cmd), "terminationReason": "NO_TOOL_CALL"})
-    assert res["decision"] == "block"
+    assert res["decision"] == "continue"
     assert "Zero-Polling" in res["reason"]
 
 
@@ -1041,7 +1041,7 @@ def test_check_1_blocks_shell_file_mutation_without_subagent(tmp_path: Path) -> 
     )
     res = evaluate_hook_payload({"transcriptPath": str(t_shell)})
     assert res["decision"] == "continue"
-    assert "Quy tắc 1.6" in res["reason"]
+    assert "Quy tắc 1.5" in res["reason"]
 
     # Exempt .brain/ writes via run_command
     t_brain_shell = _write_transcript(
@@ -1099,7 +1099,8 @@ def test_pre_invocation_injects_sandbox_guard_when_workspace_lacks_triad(tmp_pat
             "workspaceRoot": str(ws_empty),
         }
     )
-    msg = resp["injectSteps"][0]["ephemeralMessage"]
+    assert "ephemeralMessage" not in resp["injectSteps"][0]
+    msg = resp["injectSteps"][0]["systemMessage"]["systemMessage"]
     assert "workspace_triad=MISSING_LOCAL_GEMINI" in msg
     assert "TypeName='research'" in msg
 
@@ -1136,7 +1137,7 @@ def test_critic_with_self_typename_is_blocked(tmp_path: Path) -> None:
         ],
     )
     res_bad = evaluate_hook_payload({"transcriptPath": str(t_bad)})
-    assert res_bad["decision"] == "block"
+    assert res_bad["decision"] == "continue"
     assert "TypeName='self'" in res_bad["reason"]
 
 
@@ -1259,8 +1260,8 @@ def test_rule_1_12_ignores_raw_data_tokens_and_batches_multiple_unread_reports(t
     )
     res_batched = evaluate_hook_payload({"transcriptPath": str(t_batched), "workspacePaths": [str(tmp_path)]})
     assert res_batched["decision"] == "continue"
-    assert "Quy tắc 1.12 (Chống đọc lướt Artifact)" in res_batched["reason"]
-    assert "Quy tắc 1.12 (Chốt chặn đọc Artifact)" in res_batched["reason"]
+    assert "Quy tắc 1.10 (Chống đọc lướt Artifact)" in res_batched["reason"]
+    assert "Quy tắc 1.10 (Chốt chặn đọc Artifact)" in res_batched["reason"]
     assert str(skimmed_report) in res_batched["reason"]
     assert report_1.as_posix() in res_batched["reason"]
     assert report_2.as_posix() in res_batched["reason"]
@@ -1317,6 +1318,110 @@ def test_rule_1_12_raw_variants_brain_segments_and_deduplicates_paths(tmp_path: 
     # Should emit the single-report message rather than repeating the same resolved path twice
     assert "Quản đốc chưa đọc báo cáo đầy đủ tại" in res_dup["reason"]
     assert res_dup["reason"].count("dup_report.md") == 1
+
+
+def test_p0_catch22_research_critic_exempt_run_workflow_and_clean_attempt3_allowed(tmp_path: Path) -> None:
+    """P0 Components 0B & 0C: Research Critic needs no report_path, run_workflow counts as delegation, clean retry 3 passes."""
+    # 1. Marketing Triad with research Compliance Critic sending [Message] without report_path -> allow (no Catch-22)
+    t_mkt_research = _write_transcript(
+        tmp_path / "t_mkt_research.jsonl",
+        [
+            {"type": "USER_INPUT", "source": "USER_EXPLICIT", "content": "Viết bài marketing"},
+            {
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [{"name": "invoke_subagent", "args": {"TypeName": "research", "Role": "Web Researcher"}}],
+            },
+            {"type": "SYSTEM_MESSAGE", "source": "SYSTEM", "content": "[Message] sender=r1 Dossier complete."},
+            {
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [{"name": "invoke_subagent", "args": {"TypeName": "self", "Role": "Content Creator"}}],
+            },
+            {"type": "SYSTEM_MESSAGE", "source": "SYSTEM", "content": "[Message] sender=c1 Draft complete."},
+            {
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [
+                    {"name": "invoke_subagent", "args": {"TypeName": "research", "Role": "Compliance Critic", "Model": "inherit"}}
+                ],
+            },
+            {"type": "SYSTEM_MESSAGE", "source": "SYSTEM", "content": "[Message] sender=cc1 VERDICT: APPROVE all 4 pillars pass."},
+            {
+                "type": "PLANNER_RESPONSE",
+                "content": "Bàn giao.",
+                "tool_calls": [{"name": "manage_subagents", "args": {"Action": "kill_all"}}],
+            },
+        ],
+    )
+    assert evaluate_hook_payload({"transcriptPath": str(t_mkt_research), "terminationReason": "NO_TOOL_CALL"}) == {
+        "decision": "allow"
+    }
+
+    # 2. run_workflow targeting workflows/app_triad.py is recognized as valid delegation (no kill_all needed)
+    t_wf = _write_transcript(
+        tmp_path / "t_wf.jsonl",
+        [
+            {"type": "USER_INPUT", "source": "USER_EXPLICIT", "content": "Triển khai tính năng qua workflow"},
+            {
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [
+                    {"name": "run_workflow", "args": {"ScriptPath": "workflows/app_triad.py", "Args": {"task": "Build X"}}}
+                ],
+            },
+            {"type": "GENERIC", "status": "DONE", "content": '{"final_status": "APPROVED"}'},
+            {"type": "PLANNER_RESPONSE", "content": "Hoàn tất qua app_triad.py."},
+        ],
+    )
+    assert evaluate_hook_payload({"transcriptPath": str(t_wf), "terminationReason": "NO_TOOL_CALL"}) == {
+        "decision": "allow"
+    }
+
+    # 3. Workflow Maker header ("Role: App Builder (Maker).") recognized as subagent session
+    t_wf_maker = _write_transcript(
+        tmp_path / "t_wf_maker.jsonl",
+        [
+            {"type": "USER_INPUT", "content": "Role: App Builder (Maker).\nImplement feature X."},
+            {
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [{"name": "edit_file", "args": {"Path": str(tmp_path / "feature.py")}}],
+            },
+            {"type": "PLANNER_RESPONSE", "content": "Done."},
+        ],
+    )
+    assert evaluate_hook_payload({"transcriptPath": str(t_wf_maker), "terminationReason": "NO_TOOL_CALL"}) == {
+        "decision": "allow"
+    }
+
+    # 4. Clean attempt 3 after 2 prior retries returns allow (not [ESCALATED_HARD_STOP])
+    t_clean_attempt3 = _write_transcript(
+        tmp_path / "t_clean_attempt3.jsonl",
+        [
+            {"type": "USER_INPUT", "source": "USER_EXPLICIT", "content": "Xây dựng module"},
+            {"type": "SYSTEM_MESSAGE", "source": "SYSTEM", "content": f"{GUARD_MARKER} Retry 1"},
+            {"type": "SYSTEM_MESSAGE", "source": "SYSTEM", "content": f"{GUARD_MARKER} Retry 2"},
+            {
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [{"name": "invoke_subagent", "args": {"TypeName": "self", "Role": "Builder"}}],
+            },
+            {"type": "GENERIC", "status": "DONE", "content": "Builder ok."},
+            {
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [{"name": "invoke_subagent", "args": {"TypeName": "research", "Role": "Code Critic", "Model": "inherit"}}],
+            },
+            {"type": "GENERIC", "status": "DONE", "content": "Critic ok."},
+            {
+                "type": "PLANNER_RESPONSE",
+                "tool_calls": [{"name": "invoke_subagent", "args": {"TypeName": "self", "Role": "QA Auditor", "Model": "flash"}}],
+            },
+            {"type": "GENERIC", "status": "DONE", "content": "QA ok."},
+            {
+                "type": "PLANNER_RESPONSE",
+                "content": "Đã hoàn tất đầy đủ.",
+                "tool_calls": [{"name": "manage_subagents", "args": {"Action": "kill_all"}}],
+            },
+        ],
+    )
+    assert evaluate_hook_payload({"transcriptPath": str(t_clean_attempt3), "terminationReason": "NO_TOOL_CALL"}) == {
+        "decision": "allow"
+    }
 
 
 

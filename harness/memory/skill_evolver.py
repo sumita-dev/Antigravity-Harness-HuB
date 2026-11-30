@@ -262,30 +262,49 @@ class SkillEvolver:
         self.rsi_engine = SkillOptRSIEngine()
 
     def find_skill_file(self, skill_name: str) -> Optional[Path]:
-        """Tra cứu vị trí vật lý của tệp SKILL.md theo tên kỹ năng."""
-        candidate_dirs = [
-            self.repo_root / "plugins" / "code" / "skills",
-            self.repo_root / "plugins" / "marketing" / "skills",
-            self.repo_root / "plugins" / "impeccable" / "skills",
-            self.repo_root / "plugins" / "apple-inspired-design" / "skills",
-            self.repo_root / "plugins" / "second-brain" / "skills",
-            self.repo_root / "plugins" / "computer" / "skills",
-            self.repo_root / "skills",
-        ]
+        """Tra cứu vị trí vật lý của tệp SKILL.md theo tên kỹ năng (chỉ tìm trong plugins/*/skills/* và .agents/skills/*)."""
+        if not skill_name or "/" in skill_name or "\\" in skill_name or ".." in skill_name:
+            return None
 
-        # 1. Tìm trực tiếp thư mục trùng tên skill
-        for d in candidate_dirs:
-            p = d / skill_name / "SKILL.md"
-            if p.exists():
-                return p
+        # 1. Tìm trong plugins/<plugin>/skills/<skill_name>/SKILL.md
+        plugins_dir = self.repo_root / "plugins"
+        if plugins_dir.is_dir():
+            for plugin_dir in sorted(plugins_dir.iterdir()):
+                if not plugin_dir.is_dir():
+                    continue
+                candidate = plugin_dir / "skills" / skill_name / "SKILL.md"
+                if candidate.is_file():
+                    return candidate
 
-        # 2. Tìm kiếm đệ quy toàn bộ thư mục plugins & skills
-        for pattern in (f"**/{skill_name}/SKILL.md", f"**/{skill_name}.md"):
-            for found in self.repo_root.glob(pattern):
-                if found.is_file():
-                    return found
+        # 2. Tìm trong .agents/skills/<skill_name>/SKILL.md
+        agent_skill = self.repo_root / ".agents" / "skills" / skill_name / "SKILL.md"
+        if agent_skill.is_file():
+            return agent_skill
 
         return None
+
+    def _infer_skill_name(self, text: str) -> str:
+        """Suy luận tên kỹ năng từ nội dung bài học bằng SkillRouter thay vì gán cứng 'app'."""
+        # 1. Kiểm tra khai báo tường minh dạng `skill: <name>` hoặc `/<skill-name>`
+        explicit = re.search(r"(?i)(?:^|\s)(?:skill\s*[:=]\s*`?|/)([a-z0-9][a-z0-9\-_]{1,60})`?", text)
+        if explicit:
+            cand = explicit.group(1).strip()
+            if self.find_skill_file(cand) is not None:
+                return cand
+
+        # 2. Định tuyến qua SkillRouter nếu khả dụng
+        try:
+            from harness.skills.router import SkillRouter
+
+            cfg_path = self.repo_root / "configs" / "harness_config.json"
+            router = SkillRouter(str(cfg_path)) if cfg_path.is_file() else SkillRouter()
+            matched_skill, _ = router.route(text)
+            if matched_skill:
+                return matched_skill
+        except Exception:
+            pass
+
+        return "app"
 
     def ingest_errors(self) -> List[Dict[str, Any]]:
         """
@@ -355,9 +374,10 @@ class SkillEvolver:
                 )
                 for match in pattern.finditer(content):
                     cue, lesson, evidence = match.groups()
+                    inferred_skill = self._infer_skill_name(f"{cue}\n{lesson}\n{evidence}")
                     extracted_errors.append({
                         "source": "obsidian",
-                        "skill_name": "app",  # Mặc định định tuyến
+                        "skill_name": inferred_skill,
                         "cue": cue.strip(),
                         "lesson": lesson.strip(),
                         "evidence": evidence.strip(),

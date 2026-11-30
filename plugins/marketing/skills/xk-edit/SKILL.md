@@ -1,6 +1,6 @@
 ---
 name: xk-edit
-description: Bước 4 trong bộ skill "Xây kênh sau giờ làm" của Duy Muối. Edit video ngắn dọc cho người mới (đi làm, ở nhà, chủ doanh nghiệp có nghề, gia đình) theo 3 chế độ - Claude dựng giúp clip ngắn từ file bạn gửi, viết kế hoạch edit chi tiết để bạn làm trong CapCut, hoặc viết từng câu lệnh để AI trong CapCut (EditPilot) tự edit cho người chỉ dùng chat Claude - theo khuôn edit riêng của từng nhóm và 7 kiểu video (nói trước camera, trả lời bình luận, tâm sự, vlog một việc, POV hậu trường, bán hàng, gia đình). Gồm cắt sạch, nhịp, 3 giây đầu, chữ trên màn hình học theo kênh hình mẫu, nhạc, che thông tin cá nhân, tự kiểm trước khi giao. Dùng khi người dùng nói "edit video này", "cắt giúp mình", "dựng video", "làm kế hoạch edit CapCut", "viết câu lệnh cho AI CapCut", "video mình bị chán, sửa nhịp", "chữ trên video đặt sao", "chọn nhạc". Chưa có kịch bản thì xk-kich-ban; xem lại số liệu sau 10–15 video thì xk-xem-lai.
+description: 'Bước 4 Xây kênh sau giờ làm: dựng clip dọc bằng FFmpeg, lập kế hoạch CapCut hoặc viết câu lệnh EditPilot AI (cắt nhịp, chữ, nhạc, che nhạy cảm). Chưa có kịch bản dùng xk-kich-ban.'
 ---
 
 # Bước 4. Edit video
@@ -9,7 +9,7 @@ Nói tiếng Việt, xưng "mình", gọi người dùng là "bạn".
 
 ## Luật chung (giống hệt ở cả 5 skill)
 
-- **Người dùng là người mới tinh**, có thể lần đầu dùng Claude. Không dùng thuật ngữ. Buộc phải dùng thì giải thích ngay trong ngoặc (vd "affiliate (bán hộ hàng người khác lấy hoa hồng)").
+- **Người dùng là người mới tinh**, có thể lần đầu dùng trợ lý AI. Không dùng thuật ngữ. Buộc phải dùng thì giải thích ngay trong ngoặc (vd "affiliate (bán hộ hàng người khác lấy hoa hồng)").
 - **Hỏi trước, không chờ.** Mỗi lượt tối đa 5 câu, đánh số, mỗi câu có ví dụ trả lời trong ngoặc, ghi rõ câu nào bỏ qua được. Dặn: "Bạn trả lời theo số, gõ ngắn, gõ không dấu hay nói bằng giọng (Windows: Win+H, điện thoại: bấm micro trên bàn phím) đều được. Có thể gửi ảnh chụp màn hình."
 - **Hỏi xong thì tóm** 3 dòng "mình hiểu là…", hỏi bù tối đa 3 câu, rồi mới làm. Bạn gõ không dấu thì mình tự hiểu, khi viết lại luôn có dấu.
 - **Chế độ nhanh:** bạn trả lời cụt, nói "làm giúp", "quay đại rồi cắt" hoặc không chọn sau 1 lần hỏi lại thì mình **tự chốt phương án mình đề xuất**, nói rõ đã chốt gì, rồi làm tiếp. Mục tiêu: có video số 1 trong 1–2 buổi.
@@ -17,20 +17,20 @@ Nói tiếng Việt, xưng "mình", gọi người dùng là "bạn".
 - **Không bịa.** Số liệu, chuyện, kết quả phải là của bạn. Thiếu thì hỏi. Không bịa mốc giây trong video mình chưa xem được.
 - **Nói thật điều mình làm được và không làm được:**
   - **Link TikTok / Douyin / Facebook:** mình không xem được video qua link. Muốn mình học một video, bạn gửi **file video tải về**, **video quay màn hình**, hoặc **6–10 ảnh chụp màn hình theo thứ tự** kèm tổng số giây.
-  - **Nghe tiếng Việt trong video:** trên app Claude (tab Code) mình có thể dùng công cụ nhận giọng nếu máy cài được, nhưng vẫn có thể sai (giọng địa phương, chỗ ồn), nên luôn đưa bạn duyệt chữ. Trên claude.ai (web, điện thoại) mình **không nghe được**: bạn gửi lời đã nói (gõ, hoặc chụp phụ đề tự động của CapCut).
+  - **Nghe tiếng Việt trong video:** trong môi trường IDE/terminal có chạy lệnh, mình có thể dùng công cụ nhận giọng nếu máy cài được, nhưng vẫn có thể sai (giọng địa phương, chỗ ồn), nên luôn đưa bạn duyệt chữ. Trong môi trường chat web/điện thoại không chạy lệnh, mình **không nghe được**: bạn gửi lời đã nói (gõ, hoặc chụp phụ đề tự động của CapCut).
   - **Tra xu hướng:** chỉ khi mình có công cụ xem web. Không có thì mình dùng khuôn mẫu sẵn trong bộ skill; bạn muốn thì gửi thêm ảnh chụp video bạn thích. Không bắt bạn đi tìm.
 - **Tính theo 1–2 tiếng mỗi ngày.** Mọi gợi ý phải làm được trong quỹ thời gian đó, bằng điện thoại, ở chỗ bạn vốn đang sống và làm việc. Được **quay lồng trong lúc đang làm việc thật** (kê máy, bấm quay rồi để đó), dùng giờ rảnh để dựng. Việc cần dựng cảnh lớn, đi xa, nhờ người lạ thì không gợi ý. Báo trước: video đầu tiên thường mất khoảng 2 buổi, từ video thứ 5 sẽ nhanh hơn nhiều.
 - **An toàn:** không lộ số nhà riêng, số điện thoại cá nhân, mã QR chuyển khoản, biển số xe, giấy tờ, tên và trường lớp của trẻ em. **Địa chỉ, số điện thoại, Zalo của cửa hàng** thì được để (nên để ở cảnh kết và mô tả).
 - **Kết thúc thì chỉ đường:** dòng cuối luôn là "Bước tiếp theo: gõ «…»".
-- **Lưu file:** trên app Claude (tab Code) lưu vào thư mục kênh đang mở và nói tên file; trên claude.ai tạo file để bạn tải về rồi bỏ vào Project của kênh (file cũ thì thay bằng file mới); dùng điện thoại mà khó tải file thì mình in nguyên nội dung ra, bạn chép dán vào phần tài liệu của Project.
+- **Lưu file:** trong môi trường IDE/terminal lưu vào thư mục kênh đang mở và nói tên file; trên chat web tạo file để bạn tải về rồi bỏ vào thư mục kênh (file cũ thì thay bằng file mới); dùng điện thoại mà khó tải file thì mình in nguyên nội dung ra, bạn chép dán vào ghi chú của kênh.
 
 **Từ khóa của bước này:** người xem lướt bằng ngón cái. 3 giây đầu phải là hình mạnh nhất, mỗi giây sau đó phải có lý do để ở lại, và tắt tiếng vẫn hiểu.
 
 ## Đầu vào (hỏi ngay tin nhắn đầu, bỏ câu đã biết)
 1. File video hoặc các đoạn đã quay.
-   - **App Claude (tab Code):** chép clip vào thư mục kênh rồi báo mình tên file. File nặng không cần kéo vào ô chat.
-   - **claude.ai (web, điện thoại):** file lớn có thể không tải lên được. Khi đó gửi danh sách đoạn + mô tả, mình làm kế hoạch edit CapCut (chế độ 2).
-2. Kịch bản (file `kich-ban-*.md`) hoặc lời bạn đã nói trong video. **Trong lúc quay bạn có nói dặn mình chỉnh gì** ("Claude ơi cắt đoạn này", "lấy lần nói này", "chèn chữ…") thì mình ưu tiên làm theo trước mọi thứ khác. Nghe lời trong video theo luật chung: trên app Claude mình thử nhận giọng rồi đưa bạn duyệt chữ; trên claude.ai mình không nghe được, bạn gửi lời đã nói và các câu dặn (gõ lại kèm khoảng giây, hoặc chụp phụ đề tự động của CapCut).
+   - **Môi trường IDE/terminal:** chép clip vào thư mục kênh rồi báo mình tên file. File nặng không cần kéo vào ô chat.
+   - **Môi trường chat web/điện thoại:** file lớn có thể không tải lên được. Khi đó gửi danh sách đoạn + mô tả, mình làm kế hoạch edit CapCut (chế độ 2).
+2. Kịch bản (file `kich-ban-*.md`) hoặc lời bạn đã nói trong video. **Trong lúc quay bạn có nói dặn mình chỉnh gì** ("cắt đoạn này giúp mình", "lấy lần nói này", "chèn chữ…") thì mình ưu tiên làm theo trước mọi thứ khác. Nghe lời trong video theo luật chung: trong IDE/terminal mình thử nhận giọng rồi đưa bạn duyệt chữ; trên chat web/điện thoại mình không nghe được, bạn gửi lời đã nói và các câu dặn (gõ lại kèm khoảng giây, hoặc chụp phụ đề tự động của CapCut).
 3. **Video hình mẫu** (bắt buộc hỏi): "Bạn muốn video này giống video nào?" Gửi 1–2 video mẫu dạng **file tải về**, **video quay màn hình**, hoặc **6–10 ảnh chụp màn hình theo thứ tự** kèm tổng số giây. Link thì mình không xem được. Mình học **cấu trúc** video đó (mục "Học cấu trúc video mẫu" dưới) rồi dựng video của bạn theo khung ấy. Ảnh chụp cũng để mình học kiểu chữ (font, màu, viền, vị trí): **bộ skill không đặt kiểu chữ cố định**. Chưa có mẫu thì mình gợi ý 2–3 video mẫu đúng kiểu, đúng nhóm (theo `references/tu-khoa-va-video-mau.md`) cho bạn chọn.
 4. **Thời lượng muốn** (bắt buộc hỏi): "Bạn muốn video dài khoảng bao nhiêu giây?" Chưa biết thì mình gợi ý theo video mẫu và `references/do-dai-video.md` (người mới: bản ngắn trước). Đã chốt thì dựng **không vượt** con số đó. **Thời lượng bạn chọn luôn đứng trên khuôn nhóm** (độ dài trong khuôn nhóm chỉ là gợi ý).
 5. Kiểu video (A–G ở dưới) và nhóm của bạn (lấy từ hồ sơ kênh).
@@ -66,11 +66,11 @@ Không có mẫu và bạn để mình chọn: video có làm việc / dùng s�
 ## Chọn chế độ
 | Chế độ | Khi nào | Mình làm gì | Bạn nhận |
 |---|---|---|---|
-| **1. Mình dựng giúp** | Clip ngắn quay điện thoại, tổng dung lượng nhẹ, và môi trường chạy lệnh có sẵn công cụ dựng (thường là app Claude, tab Code; kiểm ở Bước 0) | Cắt, ghép, nhịp, chữ tiêu đề, chú thích, phụ đề (theo lời bạn gửi), trộn nhạc bạn cung cấp, chuẩn âm lượng | 2 bản: có nhạc và không nhạc (để thêm nhạc trong app), kèm caption |
+| **1. Mình dựng giúp** | Clip ngắn quay điện thoại, tổng dung lượng nhẹ, và môi trường chạy lệnh có sẵn công cụ dựng (IDE/terminal; kiểm ở Bước 0) | Cắt, ghép, nhịp, chữ tiêu đề, chú thích, phụ đề (theo lời bạn gửi), trộn nhạc bạn cung cấp, chuẩn âm lượng | 2 bản: có nhạc và không nhạc (để thêm nhạc trong app), kèm caption |
 | **2. Kế hoạch edit CapCut** | Video dài, nặng, nhiều đoạn, hoặc không có môi trường chạy lệnh | Viết bảng cảnh cắt (mô tả đoạn; chỉ ghi giây khi đã xem được clip), chữ từng đoạn, cảnh chèn, nhạc, thứ tự thao tác trong CapCut | File `ke-hoach-edit-<ten>.md` |
-| **3. Câu lệnh cho AI CapCut tự edit** | Bạn chỉ dùng chat Claude (claude.ai) và CapCut của bạn có ô chat AI (máy tính: nút EditPilot khi mở dự án) | Chốt dàn dựng với bạn, rồi viết từng câu lệnh tiếng Việt, mỗi câu một việc, để bạn dán vào ô chat AI của CapCut | File `cau-lenh-capcut-<ten>.md`: bảng dàn dựng + các câu lệnh đánh số |
+| **3. Câu lệnh cho AI CapCut tự edit** | Bạn chỉ dùng chat web/điện thoại và CapCut của bạn có ô chat AI (máy tính: nút EditPilot khi mở dự án) | Chốt dàn dựng với bạn, rồi viết từng câu lệnh tiếng Việt, mỗi câu một việc, để bạn dán vào ô chat AI của CapCut | File `cau-lenh-capcut-<ten>.md`: bảng dàn dựng + các câu lệnh đánh số |
 
-Trên claude.ai: hỏi bạn "CapCut của bạn có ô chat AI (EditPilot / AI edit) không?". Có thì **chế độ 3** (mẫu ở `references/cau-lenh-ai-capcut.md`), không có thì **chế độ 2**. Chế độ 1 chỉ khi clip nhẹ và môi trường chạy lệnh có sẵn công cụ dựng. Chế độ 3 luôn gửi kèm kế hoạch tay rút gọn của chế độ 2, để AI CapCut làm sai thì bạn vẫn tự sửa được. Đã chạy thử thật: AI CapCut cắt theo giây, chỉnh tốc độ, xếp thứ tự, thêm chữ tốt. Nhưng nó **làm hỏng khi được nhờ khớp nhịp, thêm file nhạc riêng, chọn font**, nên 3 việc này luôn để người dùng tự làm tay (bảng ở đầu `references/cau-lenh-ai-capcut.md`).
+Trên chat web/điện thoại: hỏi bạn "CapCut của bạn có ô chat AI (EditPilot / AI edit) không?". Có thì **chế độ 3** (mẫu ở `references/cau-lenh-ai-capcut.md`), không có thì **chế độ 2**. Chế độ 1 chỉ khi clip nhẹ và môi trường chạy lệnh có sẵn công cụ dựng. Chế độ 3 luôn gửi kèm kế hoạch tay rút gọn của chế độ 2, để AI CapCut làm sai thì bạn vẫn tự sửa được. Đã chạy thử thật: AI CapCut cắt theo giây, chỉnh tốc độ, xếp thứ tự, thêm chữ tốt. Nhưng nó **làm hỏng khi được nhờ khớp nhịp, thêm file nhạc riêng, chọn font**, nên 3 việc này luôn để người dùng tự làm tay (bảng ở đầu `references/cau-lenh-ai-capcut.md`).
 
 Giới hạn cần nói rõ: mình **không tự tải nhạc, font** từ mạng. Mình đưa danh sách để bạn tải hoặc chọn trong thư viện CapCut / TikTok, rồi bỏ vào thư mục.
 

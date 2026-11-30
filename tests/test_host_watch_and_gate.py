@@ -229,7 +229,8 @@ def test_pre_invocation_notice_cooldown_and_escalation(
     hook_resp = auto_skill_router_hook.evaluate_pre_invocation_payload(
         {"conversationId": "conv-1", "invocationNum": 1, "lastUserInput": "build api"}
     )
-    injected = hook_resp["injectSteps"][0]["ephemeralMessage"]
+    assert "ephemeralMessage" not in hook_resp["injectSteps"][0]
+    injected = hook_resp["injectSteps"][0]["systemMessage"]["systemMessage"]
     assert "host_io=[RED]" in injected
 
 

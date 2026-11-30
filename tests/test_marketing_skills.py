@@ -181,29 +181,36 @@ def test_skill_loader_loads_second_brain_skills():
         assert len(instructions) > 50, f"Instructions too short for {skill_name}"
 
 def test_agents_skills_json_configured():
-    for config_path in [".agents/skills.json", ".agent/skills.json"]:
-        assert os.path.exists(config_path), f"Missing {config_path}"
-        with open(config_path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        assert "entries" in data, f"Missing 'entries' in {config_path}"
-        assert data["entries"] == [], f"skills.json in {config_path} must be empty [] to avoid duplicate skill discovery with plugins.json"
+    assert not os.path.exists(".agent"), "Legacy .agent directory must be removed"
+    config_path = ".agents/skills.json"
+    assert os.path.exists(config_path), f"Missing {config_path}"
+    with open(config_path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    assert "entries" in data, f"Missing 'entries' in {config_path}"
+    assert data["entries"] == [], f"skills.json in {config_path} must be empty [] to avoid duplicate skill discovery with plugins.json"
 
 def test_agents_plugins_json_configured():
-    for config_path in [".agents/plugins.json", ".agent/plugins.json"]:
-        assert os.path.exists(config_path), f"Missing {config_path}"
-        with open(config_path, "r", encoding="utf-8") as f:
-            data = json.load(f)
-        assert "entries" in data, f"Missing 'entries' in {config_path}"
-        paths = [e.get("path") for e in data["entries"]]
-        assert "plugins" in paths, f"'plugins' path not in entries of {config_path}"
+    config_path = ".agents/plugins.json"
+    assert os.path.exists(config_path), f"Missing {config_path}"
+    with open(config_path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    assert "entries" in data, f"Missing 'entries' in {config_path}"
+    paths = [e.get("path") for e in data["entries"]]
+    assert "plugins" in paths, f"'plugins' path not in entries of {config_path}"
 
 def test_gemini_md_documents_all_marketing_skills():
     assert os.path.exists("GEMINI.md"), "Missing GEMINI.md"
     with open("GEMINI.md", "r", encoding="utf-8") as f:
+        gem_content = f.read()
+    assert "docs/skill-catalog.md" in gem_content, "GEMINI.md must link to docs/skill-catalog.md"
+
+    catalog_path = os.path.join("docs", "skill-catalog.md")
+    assert os.path.exists(catalog_path), "Missing docs/skill-catalog.md"
+    with open(catalog_path, "r", encoding="utf-8") as f:
         content = f.read()
     for skill_name in MARKETING_SKILLS:
         slash_cmd = f"/{skill_name}"
-        assert slash_cmd in content, f"Slash command {slash_cmd} not documented in GEMINI.md"
+        assert slash_cmd in content, f"Slash command {slash_cmd} not documented in docs/skill-catalog.md"
 
 @pytest.mark.skipif(
     not os.path.exists(os.path.expanduser("~/.gemini/config")),

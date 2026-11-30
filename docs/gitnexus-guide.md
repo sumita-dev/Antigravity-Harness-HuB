@@ -30,15 +30,18 @@ This project is indexed by GitNexus as **Antigravity-Harness-HuB** (12860 symbol
 | `gitnexus://repo/Antigravity-Harness-HuB/processes` | All execution flows |
 | `gitnexus://repo/Antigravity-Harness-HuB/process/{name}` | Step-by-step execution trace |
 
-## CLI
+## CLI & Skills
 
 | Task | Read this skill file |
 |------|---------------------|
-| Understand architecture / "How does X work?" | `.claude/skills/gitnexus/gitnexus-exploring/SKILL.md` |
-| Blast radius / "What breaks if I change X?" | `.claude/skills/gitnexus/gitnexus-impact-analysis/SKILL.md` |
-| Trace bugs / "Why is X failing?" | `.claude/skills/gitnexus/gitnexus-debugging/SKILL.md` |
-| Rename / extract / split / refactor | `.claude/skills/gitnexus/gitnexus-refactoring/SKILL.md` |
-| Tools, resources, schema reference | `.claude/skills/gitnexus/gitnexus-guide/SKILL.md` |
-| Index, status, clean, wiki CLI commands | `.claude/skills/gitnexus/gitnexus-cli/SKILL.md` |
+| Plan change with impact graph & PDG | `plugins/code/skills/gitnexus-plan/SKILL.md` |
+| Execute plan with pre-edit impact checks | `plugins/code/skills/gitnexus-work/SKILL.md` |
+| Safe PR/diff review & regression hunt | `plugins/code/skills/gitnexus-review/SKILL.md` |
+| Understand architecture / "How does X work?" | `~/.agents/skills/gitnexus-exploring/SKILL.md` |
+| Blast radius / "What breaks if I change X?" | `~/.agents/skills/gitnexus-impact-analysis/SKILL.md` |
+| Trace bugs / "Why is X failing?" | `~/.agents/skills/gitnexus-debugging/SKILL.md` |
+| Rename / extract / split / refactor | `~/.agents/skills/gitnexus-refactoring/SKILL.md` |
+| Tools, resources, schema reference | `~/.agents/skills/gitnexus-guide/SKILL.md` |
+| Index, status, clean, wiki CLI commands | `~/.agents/skills/gitnexus-cli/SKILL.md` |
 
 <!-- gitnexus:end -->

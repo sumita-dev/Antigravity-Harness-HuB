@@ -1,6 +1,6 @@
 ---
 name: browser-hygiene
-description: Rà soát và dọn dẹp an toàn các trình duyệt tự động (Chrome, Chromium, Edge headless, test-shell) và server dev/tiến trình mồ côi (node, python) do agent/tool bỏ quên. Kích hoạt khi người dùng gõ /browser-hygiene hoặc yêu cầu kiểm tra tiến trình/trình duyệt chạy ngầm.
+description: Rà soát và dọn an toàn trình duyệt tự động (Chrome/Chromium/Edge headless) cùng server dev/tiến trình mồ côi (node, python) bị bỏ quên. Bảo dưỡng Windows chung dùng cham-soc-may-tinh.
 ---
 
 # Kỹ Năng: Rà Soát & Dọn Dẹp Trình Duyệt / Tiến Trình Mồ Côi (Browser & Process Hygiene)

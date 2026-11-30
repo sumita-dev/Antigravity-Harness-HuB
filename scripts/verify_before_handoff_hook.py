@@ -24,6 +24,7 @@ Thực thi cơ chế kiểm thử bắt buộc trước khi bàn giao (Pre-Hando
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import os
 from pathlib import Path
@@ -65,7 +66,10 @@ ALL_HOOK_MARKERS = (
     GATE_MARKER,
     ANTI_HALLUCINATION_MARKER,
     TRIAD_PROCESS_MARKER,
+    "[AUTO-SKILL-ROUTER]",
+    "[UNIVERSAL HARD GATE BLOCKED",
     "[AUTONOMOUS SKILL & TRIAD ROUTER]",
+    "[ESCALATED_HARD_STOP]",
 )
 DEFAULT_MAX_RETRIES = 2
 TARGET_PYTEST_TIMEOUT = 60
@@ -149,7 +153,31 @@ NON_COMMAND_TOOL_NAMES = (
         "manage_subagents",
         "manage_task",
         "schedule",
+        "update_focus",
+        "update_steps",
+        "run_workflow",
+        "call_mcp_tool",
+        "search_marketplace",
+        "list_plugin_accounts",
+        "list_resources",
+        "read_resource",
+        "swarm",
+        "define_subagent",
     }
+)
+
+SUBAGENT_HEADER_MARKERS = (
+    "# FIXED PREFIX:",
+    "SYSTEM INVARIANTS & ROLE SPECIFICATION",
+    "You are the **",
+    "<subagent_reminder>",
+    "Role: App Builder (Maker).",
+    "Role: Content Creator (Maker).",
+)
+
+BG_TASK_COMPLETION_RE = re.compile(
+    r"(?:Task\s+id\s+\S+\s+finished|Background\s+task\s+[^\r\n]*finished|finished\s+with\s+result:)",
+    re.IGNORECASE,
 )
 
 VERIFICATION_CMD_RE = re.compile(
@@ -265,6 +293,87 @@ def _is_genuine_user_step(step: dict[str, Any]) -> bool:
     return step_type == "USER_INPUT" or source == "USER_EXPLICIT"
 
 
+def _is_planner_step(step: dict[str, Any]) -> bool:
+    step_type = str(step.get("type") or "")
+    role = str(step.get("role") or "")
+    return step_type == "PLANNER_RESPONSE" or role in ("assistant", "model")
+
+
+def is_subagent_session(
+    steps: list[dict[str, Any]],
+    payload: dict[str, Any] | None = None,
+) -> bool:
+    """Detect whether the current session belongs to an invoked SubAgent rather than Root Orchestrator."""
+    if isinstance(payload, dict):
+        if payload.get("isSubagent") or payload.get("is_subagent"):
+            return True
+        parent_id = _clean_arg_val(
+            payload.get("parentConversationId") or payload.get("parent_conversation_id")
+        )
+        if parent_id:
+            return True
+
+    if not steps:
+        return False
+
+    first_step = steps[0]
+    first_type = str(first_step.get("type") or "")
+    first_source = str(first_step.get("source") or "")
+    first_content = str(first_step.get("content") or "")
+    if (first_type == "SYSTEM_MESSAGE" or first_source == "SYSTEM") and (
+        "[Message]" in first_content and "sender=" in first_content
+    ):
+        return True
+
+    checked_user = False
+    for step in steps:
+        if _is_planner_step(step):
+            break
+        s_type = str(step.get("type") or "")
+        s_source = str(step.get("source") or "")
+        s_content = str(step.get("content") or "")
+        if s_type == "SYSTEM_MESSAGE" or s_source == "SYSTEM":
+            if any(m in s_content for m in SUBAGENT_HEADER_MARKERS):
+                return True
+        elif s_type == "USER_INPUT" or s_source == "USER_EXPLICIT":
+            if not checked_user:
+                checked_user = True
+                if any(m in s_content for m in SUBAGENT_HEADER_MARKERS):
+                    return True
+
+    return False
+
+
+def _pop_matching_pending_call(
+    pending_tool_calls: list[tuple[str, str]],
+    step_text: str,
+) -> tuple[str, str]:
+    """Content-aware pairing for GENERIC tool result steps instead of blind FIFO pop(0)."""
+    if not pending_tool_calls:
+        return ("", "")
+
+    looks_like_cmd = bool(
+        step_text
+        and (
+            "Command exited with code" in step_text
+            or "Tool is running as a background task" in step_text
+            or "Command output:" in step_text
+        )
+    )
+    if looks_like_cmd:
+        for idx, (tc_name, cmd_str) in enumerate(pending_tool_calls):
+            norm = tc_name.rsplit(":", 1)[-1].strip() if tc_name else ""
+            if norm in COMMAND_TOOL_NAMES or bool(cmd_str):
+                return pending_tool_calls.pop(idx)
+    else:
+        for idx, (tc_name, cmd_str) in enumerate(pending_tool_calls):
+            norm = tc_name.rsplit(":", 1)[-1].strip() if tc_name else ""
+            if norm in NON_COMMAND_TOOL_NAMES and not cmd_str:
+                return pending_tool_calls.pop(idx)
+
+    return pending_tool_calls.pop(0)
+
+
 def _is_verification_command(cmd: str) -> bool:
     """Return True if command string is a test, linter, or verification command."""
     if not cmd or not cmd.strip():
@@ -364,6 +473,8 @@ def extract_turn_context(steps: list[dict[str, Any]]) -> dict[str, Any]:
     mutated_files: list[str] = []
     modified_source_py_files: list[str] = []
     has_code_mutation = False
+    calls_ask_question = False
+    had_verification_cmd = False
     last_any_mutation_idx = -1
     last_non_test_py_mutation_idx = -1
     last_passing_pytest_idx = -1
@@ -410,6 +521,8 @@ def extract_turn_context(steps: list[dict[str, Any]]) -> dict[str, Any]:
                 retry_count += 1
 
         # 1. Inspect tool_calls on the step
+        if is_planner:
+            calls_ask_question = False
         tool_calls = step.get("tool_calls")
         if isinstance(tool_calls, list) and tool_calls:
             pending_tool_calls = []
@@ -421,6 +534,8 @@ def extract_turn_context(steps: list[dict[str, Any]]) -> dict[str, Any]:
                     tc.get("name") or tc.get("tool") or fn_obj.get("name") or ""
                 )
                 tc_name = raw_name.rsplit(":", 1)[-1].strip()
+                if tc_name == "ask_question":
+                    calls_ask_question = True
                 tc_args = _parse_args_dict(
                     tc.get("args")
                     if "args" in tc
@@ -447,6 +562,8 @@ def extract_turn_context(steps: list[dict[str, Any]]) -> dict[str, Any]:
                 )
                 if tc_name in COMMAND_TOOL_NAMES or cmd_str:
                     pending_tool_calls.append((tc_name or "run_command", cmd_str))
+                    if _is_verification_command(cmd_str):
+                        had_verification_cmd = True
                 elif tc_name:
                     pending_tool_calls.append((tc_name, ""))
 
@@ -504,8 +621,12 @@ def extract_turn_context(steps: list[dict[str, Any]]) -> dict[str, Any]:
         # 3. Non-planner step that may be a command/tool output step (including background task completion SYSTEM_MESSAGE)
         is_bg_task_completion = (
             (step_type == "SYSTEM_MESSAGE" or source == "SYSTEM")
-            and "finished with result:" in content
-            and "Command exited with code" in content
+            and bool(BG_TASK_COMPLETION_RE.search(content))
+            and (
+                "Command exited with code" in content
+                or bool(TEST_PASS_TEXT_RE.search(content))
+                or bool(TEST_FAILURE_TEXT_RE.search(content))
+            )
         )
         if (
             not is_planner
@@ -517,25 +638,30 @@ def extract_turn_context(steps: list[dict[str, Any]]) -> dict[str, Any]:
             if any(m in content for m in ALL_HOOK_MARKERS):
                 continue
 
-            tc_name, cmd_str = ("", "")
-            if pending_tool_calls:
-                tc_name, cmd_str = pending_tool_calls.pop(0)
-
-            step_cmd = _clean_arg_val(step.get("command") or step.get("CommandLine") or "")
-            if step_cmd:
-                cmd_str = step_cmd
-
-            if tc_name in NON_COMMAND_TOOL_NAMES and not step_cmd:
-                continue
-            if cmd_str and not _is_verification_command(cmd_str):
-                continue
-
             out_chunks = [
                 str(step.get(k) or "")
                 for k in ("content", "output", "stdout", "stderr", "result", "response")
                 if isinstance(step.get(k), str) and str(step.get(k)).strip()
             ]
             out_text = "\n".join(out_chunks).strip()
+
+            tc_name, cmd_str = (
+                ("", "")
+                if is_bg_task_completion
+                else _pop_matching_pending_call(pending_tool_calls, out_text)
+            )
+
+            step_cmd = _clean_arg_val(step.get("command") or step.get("CommandLine") or "")
+            if step_cmd:
+                cmd_str = step_cmd
+                if _is_verification_command(step_cmd):
+                    had_verification_cmd = True
+
+            if tc_name in NON_COMMAND_TOOL_NAMES and not step_cmd:
+                continue
+            if cmd_str and not _is_verification_command(cmd_str):
+                continue
+
             raw_ec = step.get("exit_code") if "exit_code" in step else step.get("returncode")
             explicit_ec = (
                 int(raw_ec) if isinstance(raw_ec, int) and not isinstance(raw_ec, bool) else None
@@ -545,7 +671,7 @@ def extract_turn_context(steps: list[dict[str, Any]]) -> dict[str, Any]:
                 cmd_str=cmd_str,
                 output_text=out_text,
                 explicit_exit_code=explicit_ec,
-                from_verification_cmd=_is_verification_command(cmd_str),
+                from_verification_cmd=_is_verification_command(cmd_str) or (is_bg_task_completion and had_verification_cmd),
             )
             if ev is not None:
                 _record_verification_event(ev, step_idx)
@@ -557,6 +683,7 @@ def extract_turn_context(steps: list[dict[str, Any]]) -> dict[str, Any]:
         "mutated_files": mutated_files,
         "modified_source_py_files": modified_source_py_files,
         "has_code_mutation": has_code_mutation,
+        "calls_ask_question": calls_ask_question,
         "last_any_mutation_idx": last_any_mutation_idx,
         "last_non_test_py_mutation_idx": last_non_test_py_mutation_idx,
         "last_passing_pytest_idx": last_passing_pytest_idx,
@@ -675,10 +802,14 @@ def _audit_loose_mutated_files(
         # D1: Syntax check for Python files only
         if ext == ".py":
             try:
-                compile_target = str(resolved)
-                if os.name == "nt" and not compile_target.startswith("\\\\?\\"):
-                    compile_target = "\\\\?\\" + compile_target
-                py_compile.compile(compile_target, doraise=True)
+                if any(part.lower() == "workflows" for part in resolved.parts):
+                    src = resolved.read_text(encoding="utf-8")
+                    compile(src, str(resolved), "exec", flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
+                else:
+                    compile_target = str(resolved)
+                    if os.name == "nt" and not compile_target.startswith("\\\\?\\"):
+                        compile_target = "\\\\?\\" + compile_target
+                    py_compile.compile(compile_target, doraise=True)
             except (py_compile.PyCompileError, SyntaxError) as exc:
                 msg = getattr(exc, "msg", None) or str(exc)
                 violations.append(f"{name}: Syntax error - {msg}")
@@ -874,6 +1005,7 @@ def evaluate_transcript(
     termination_reason: str = "",
     check_clean_state: bool = False,
     target_tests: list[str] | None = None,
+    payload: dict[str, Any] | None = None,
 ) -> dict[str, str]:
     """Evaluate a transcript JSONL file and return the Pre-Handoff Stop hook decision."""
     if termination_reason and termination_reason != "NO_TOOL_CALL":
@@ -886,7 +1018,13 @@ def evaluate_transcript(
     if not steps and not check_clean_state and not target_tests:
         return {"decision": "allow"}
 
+    if not check_clean_state and not target_tests and is_subagent_session(steps, payload):
+        return {"decision": "allow"}
+
     ctx = extract_turn_context(steps)
+    if ctx.get("calls_ask_question"):
+        return {"decision": "allow"}
+
     if ctx["retry_count"] >= max_retries:
         return {"decision": "allow"}
 
@@ -919,15 +1057,17 @@ def evaluate_transcript(
 
     # -------------------------------------------------------------------------
     # Check B: CleanStateVerifier Fast Audit (D1 Syntax & D4 Zero Debug)
+    # Scope D1/D4 to files actually mutated in the current turn so pre-existing
+    # debug logs in unrelated repo files never cause false-positive blocks.
     # -------------------------------------------------------------------------
     if ctx["has_code_mutation"] or check_clean_state:
         violations: list[str] = []
-        if is_broad_dir:
+        if ctx["mutated_files"]:
             violations = _audit_loose_mutated_files(
                 ctx["mutated_files"],
                 workspace_root=workspace_root,
             )[:6]
-        else:
+        elif not is_broad_dir:
             verifier = CleanStateVerifier(
                 project_root=workspace_root,
                 config={"fast_mode": True},
@@ -1035,6 +1175,7 @@ def evaluate_hook_payload(
         termination_reason=termination_reason,
         check_clean_state=check_clean_state,
         target_tests=target_tests,
+        payload=payload,
     )
 
 

@@ -1,6 +1,6 @@
 ---
 name: karpathy-second-brain
-description: "Xây dựng và vận hành Bộ não thứ 2 (Second Brain bằng Obsidian) theo đúng kiến trúc LLM Wiki của Andrej Karpathy."
+description: Vận hành hàng ngày Bộ não thứ 2 Obsidian theo kiến trúc LLM Wiki của Andrej Karpathy. Khởi tạo Vault ban đầu dùng setup-second-brain hoặc bootstrap-second-brain.
 group: Second Brain
 ---
 
@@ -34,7 +34,7 @@ Tài liệu này chuẩn hóa toàn bộ phương pháp luận và quy trình th
    - **Kernel/CPU:** AI Agent (Claude Code, Gemini, Cursor).
    - **RAM (Working Memory):** Cửa sổ ngữ cảnh (Context Window) nạp các trang wiki liên quan.
    - **Disk (Long-term Storage):** Hệ thống tệp Markdown cục bộ trên ổ đĩa.
-   - **System Schema (`CLAUDE.md`):** Tệp quy chuẩn cấu hình hệ điều hành tri thức.
+   - **System Schema (`GEMINI.md` / `AI_RULES.md`):** Tệp quy chuẩn cấu hình hệ điều hành tri thức.
 
 ---
 
@@ -44,7 +44,7 @@ Một Vault tuân thủ chuẩn Karpathy LLM Wiki phải tổ chức phân tần
 
 ```
 [Vault Root] (Ví dụ: $env:OBSIDIAN_VAULT_PATH hoặc ~/Obsidian)
-├── CLAUDE.md                 # SCHEMA & ĐIỀU LỆ TỐI CAO (Invariants, rules, guardrails)
+├── GEMINI.md / AI_RULES.md   # SCHEMA & ĐIỀU LỆ TỐI CAO (Invariants, rules, guardrails)
 ├── Raw/                      # TẦNG 1: TÀI LIỆU GỐC (BẤT BIẾN - READ ONLY)
 │   ├── books/                # Sách điện tử, file PDF, epub
 │   ├── web/                  # Ghi chú clip từ web qua Web Clipper / Defuddle
@@ -67,7 +67,7 @@ Một Vault tuân thủ chuẩn Karpathy LLM Wiki phải tổ chức phân tần
 ### Quy định quyền truy cập thư mục:
 - `Raw/`: **Đóng băng tuyệt đối**. AI Agent và người dùng KHÔNG ĐƯỢC CHỈNH SỬA tệp gốc sau khi đã lưu, đảm bảo luôn có nguồn chân lý để đối soát.
 - `wiki/`: Khu vực hoạt động chính của AI Agent. Mọi chỉnh sửa, cập nhật, tạo mới diễn ra tại đây.
-- `CLAUDE.md`: Quy định cao nhất, ghi đè mọi cấu hình plugin khi có xung đột.
+- `GEMINI.md` / `AI_RULES.md`: Quy định cao nhất, ghi đè mọi cấu hình plugin khi có xung đột.
 
 ---
 

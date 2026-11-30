@@ -336,8 +336,15 @@ def test_sync_workspace_for_qa_dirty_working_tree(tmp_path: Path):
     assert res_blocked["synced"] is False
     assert "uncommitted/untracked" in res_blocked["message"]
 
-    # Khi allow_dirty=True thì cho phép checkout
-    res_allowed = sync_workspace_for_qa("maker-branch", repo, repo_root=repo, allow_dirty=True)
+    # Trên primary repo checkout (.git là thư mục), từ chối detach mặc định để bảo vệ nhánh chính
+    res_primary_refused = sync_workspace_for_qa("maker-branch", repo, repo_root=repo, allow_dirty=True)
+    assert res_primary_refused["synced"] is False
+    assert "primary repo checkout" in res_primary_refused["message"]
+
+    # Khi allow_dirty=True và allow_primary_detach=True thì cho phép checkout
+    res_allowed = sync_workspace_for_qa(
+        "maker-branch", repo, repo_root=repo, allow_dirty=True, allow_primary_detach=True
+    )
     assert res_allowed["synced"] is True
 
 

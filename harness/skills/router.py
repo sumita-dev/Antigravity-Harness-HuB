@@ -6,6 +6,7 @@ pipeline chạy từ bất kỳ thư mục nào cũng tìm đúng file.
 
 import json
 import re
+import unicodedata
 import yaml
 from pathlib import Path
 from typing import Optional, Tuple
@@ -33,29 +34,82 @@ def _discover_default_skill_dirs() -> tuple[Path, ...]:
 
 DEFAULT_SKILL_DIRS = _discover_default_skill_dirs()
 
-# Dùng khi không khớp skill cụ thể nào
-MARKETING_HINTS = ("marketing", "sale", "content", "story", "ads", "seo",
-                   "facebook", "youtube", "quảng cáo", "offer", "kênh",
-                   "traffic", "viết bài", "bóc phốt", "caption")
+# Dùng khi không khớp skill cụ thể nào (tránh từ trần 'content'/'seo' làm lệch prompt dev sang marketing)
+MARKETING_HINTS = (
+    "marketing",
+    "sale",
+    "viết content",
+    "content marketing",
+    "content bán hàng",
+    "bài content",
+    "story",
+    "ads",
+    "bài viết seo",
+    "tối ưu seo",
+    "chuẩn seo",
+    "facebook",
+    "youtube",
+    "quảng cáo",
+    "offer",
+    "kênh",
+    "traffic",
+    "viết bài",
+    "bóc phốt",
+    "caption",
+)
 
 _TECHNICAL_CONTENT_HEADERS_RE = re.compile(
     r"\bcontent-(?:type|length|disposition|encoding|language|location|range|security-policy|transfer-encoding)\b",
     re.IGNORECASE,
 )
 
+_PYTHON_CLS_HINTS = (
+    "@classmethod",
+    "classmethod",
+    "class method",
+    "sqlalchemy",
+    "def ",
+    "nhận cls",
+    "nhan cls",
+    "(cls",
+    "cls parameter",
+    "self, cls",
+    "cls:",
+    "tham số cls",
+    "tham so cls",
+)
 
-def _keyword_matches(kw: str, text: str) -> bool:
+
+def _strip_vietnamese_diacritics(text: str) -> str:
+    """Normalize Vietnamese text to diacritic-free lowercase ASCII while preserving non-Vietnamese chars."""
+    if not text:
+        return ""
+    text = text.replace("đ", "d").replace("Đ", "D")
+    decomposed = unicodedata.normalize("NFD", text)
+    return "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+
+
+def _boundary_search(needle: str, haystack: str) -> bool:
+    left = r"(?<!\w)" if (needle[0].isalnum() or needle[0] == "_") else ""
+    right = r"(?!\w)" if (needle[-1].isalnum() or needle[-1] == "_") else ""
+    return bool(re.search(f"{left}{re.escape(needle)}{right}", haystack))
+
+
+def _keyword_matches(kw: str, text: str, text_ascii: Optional[str] = None) -> bool:
     kw_lower = kw.lower().strip()
     if not kw_lower:
         return False
+    norm_ascii = text_ascii if text_ascii is not None else _strip_vietnamese_diacritics(text)
     if kw_lower == "cls" and any(
-        py_hint in text
-        for py_hint in ("@classmethod", "classmethod", "sqlalchemy", "def ", "nhận cls", "(cls")
+        py_hint in text or py_hint in norm_ascii for py_hint in _PYTHON_CLS_HINTS
     ):
         return False
-    left = r"(?<!\w)" if (kw_lower[0].isalnum() or kw_lower[0] == "_") else ""
-    right = r"(?!\w)" if (kw_lower[-1].isalnum() or kw_lower[-1] == "_") else ""
-    return bool(re.search(f"{left}{re.escape(kw_lower)}{right}", text))
+    if _boundary_search(kw_lower, text):
+        return True
+    kw_ascii = _strip_vietnamese_diacritics(kw_lower)
+    if kw_ascii and (kw_ascii != kw_lower or len(kw_ascii) >= 4):
+        return _boundary_search(kw_ascii, norm_ascii)
+    return False
 
 
 
@@ -87,16 +141,32 @@ class SkillRouter:
 
     def route(self, task_description: str) -> Tuple[Optional[str], str]:
         text = task_description.lower()
+        text_ascii = _strip_vietnamese_diacritics(text)
 
         candidates = []
         for skill_name, data in self.routing_table.items():
             branch = data.get("branch", "app")
-            matched_kws = [kw for kw in data.get("keywords", []) if _keyword_matches(kw, text)]
-            if matched_kws:
-                max_len = max(len(kw) for kw in matched_kws)
+            raw_matched = [
+                kw for kw in data.get("keywords", []) if _keyword_matches(kw, text, text_ascii)
+            ]
+            # Deduplicate diacritic/ASCII variants (e.g. "bóc phốt" and "boc phot")
+            canonical_hits: dict[str, str] = {}
+            for kw in raw_matched:
+                canon = _strip_vietnamese_diacritics(kw.lower().strip())
+                prev = canonical_hits.get(canon)
+                if prev is None or len(kw) > len(prev):
+                    canonical_hits[canon] = kw
+
+            exact_slash = _boundary_search(f"/{skill_name.lower()}", text)
+            exact_compound = ("-" in skill_name) and _boundary_search(skill_name.lower(), text)
+            exact_bonus = 500 if (exact_slash or exact_compound) else 0
+
+            if canonical_hits or exact_bonus:
+                matched_kws = list(canonical_hits.values())
                 count = len(matched_kws)
-                # Score = (độ dài từ khóa dài nhất * 10) + tổng số từ khóa của skill đó xuất hiện trong prompt
-                score = (max_len * 10) + count
+                max_len = max((len(kw) for kw in matched_kws), default=len(skill_name))
+                # Exact skill/slash match (+500) > multi-keyword coverage + capped specificity weight
+                score = exact_bonus + (count * 25) + sum(min(len(kw), 20) for kw in matched_kws)
                 candidates.append((score, count, max_len, skill_name, branch))
 
         if candidates:
@@ -109,7 +179,8 @@ class SkillRouter:
             return final_skill, final_branch
 
         hint_text = _TECHNICAL_CONTENT_HEADERS_RE.sub(" ", text)
-        if any(_keyword_matches(w, hint_text) for w in MARKETING_HINTS):
+        hint_ascii = _strip_vietnamese_diacritics(hint_text)
+        if any(_keyword_matches(w, hint_text, hint_ascii) for w in MARKETING_HINTS):
             return None, "marketing"
 
         return None, "app"

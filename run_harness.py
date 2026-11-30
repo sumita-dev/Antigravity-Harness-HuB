@@ -180,7 +180,9 @@ def main(argv=None) -> int:
     parser.add_argument("--list-proposals", action="store_true",
                         help="Xem danh sách các đề xuất nâng cấp kỹ năng đang chờ duyệt")
     parser.add_argument("--live", action="store_true",
-                        help="Chạy task qua ADKLiveRunner (thực thi headless/workflow) thay vì simulation thuần")
+                        help="Chạy task qua ADKLiveRunner (fail-closed nếu chưa gắn live ADK runtime client; kèm --simulate để chạy dry-run)")
+    parser.add_argument("--simulate", action="store_true",
+                        help="Cho phép chạy dry-run mô phỏng rõ ràng cho ADKLiveRunner (execution_mode=simulated)")
     parser.add_argument("--visual", action="store_true",
                         help="Khởi tạo hoặc kiểm tra visual web dashboard của Google ADK (adk web)")
     parser.add_argument("--port", type=int, default=8000,
@@ -448,21 +450,29 @@ def main(argv=None) -> int:
         return 1
 
     # ----------------------- LIVE RUNNER (ADK) -----------------------
-    if args.live:
+    if args.live or args.simulate:
         from harness.adk import ADKLiveRunner
         runner = ADKLiveRunner()
         mock_verdict = "APPROVE"
         if args.checker_output and "REJECT" in args.checker_output.upper():
             mock_verdict = "REJECT"
 
-        result = runner.run_task(
-            task_description=args.task,
-            branch=args.branch,
-            task_id=args.task_id,
-            max_rounds=max(1, args.review_rounds),
-            mock_verdict=mock_verdict,
-            auto_distill=args.auto_distill,
-        )
+        try:
+            result = runner.run_task(
+                task_description=args.task,
+                branch=args.branch,
+                task_id=args.task_id,
+                max_rounds=max(1, args.review_rounds),
+                mock_verdict=mock_verdict,
+                auto_distill=args.auto_distill,
+                allow_simulation=args.simulate,
+            )
+        except RuntimeError as exc:
+            if args.json:
+                print(json.dumps({"error": str(exc), "execution_mode": "unavailable"}, ensure_ascii=False))
+            else:
+                print(f"Error: {exc}")
+            return 1
 
         if args.visual:
             from harness.adk import launch_visual_dashboard

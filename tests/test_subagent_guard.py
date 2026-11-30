@@ -77,6 +77,25 @@ class TestSubagentGuardIsolated:
         assert str(lock_file) in cleaned
         assert not lock_file.exists()
 
+    def test_live_pid_lock_is_not_unlinked(self, tmp_path):
+        import os
+
+        guard = SubagentGuard(repo_root=tmp_path)
+        brain_dir = tmp_path / ".brain"
+        brain_dir.mkdir(parents=True, exist_ok=True)
+
+        live_lock = brain_dir / "active_worker.lock"
+        live_lock.write_text(f'{{"pid": {os.getpid()}}}', encoding="utf-8")
+
+        dead_lock = brain_dir / "dead_worker.lock"
+        dead_lock.write_text('{"pid": 9999999}', encoding="utf-8")
+
+        res = guard.cleanup_triad_cycle(cycle_id="pid-guard-test", dry_run=False)
+        assert live_lock.exists(), "Active live PID lock must NOT be unlinked"
+        assert not dead_lock.exists(), "Dead PID orphan lock should be unlinked"
+        assert str(dead_lock) in res["cleaned_locks"]
+        assert str(live_lock) not in res["cleaned_locks"]
+
     def test_deadman_switch_rule_docs_consistency(self):
         """Kiểm chứng quy định Dead-man's switch trong GEMINI.md:
         - Chỉ áp dụng cho run_command.
@@ -118,8 +137,8 @@ class TestSubagentGuardIsolated:
         assert "cleanup_triad_cycle()" in gemini_md
 
         global_gemini_md = (REPO_ROOT / "configs" / "global_gemini.md").read_text(encoding="utf-8")
-        assert "SubAgent Lifecycle Closure Invariant" in global_gemini_md
-        assert 'manage_subagents(Action="kill_all")' in global_gemini_md
+        assert len(global_gemini_md.encode("utf-8")) < 2000
+        assert "GEMINI.md" in global_gemini_md
 
         readme_path = REPO_ROOT / "README.md"
         if readme_path.exists():
@@ -133,8 +152,8 @@ class TestSubagentGuardIsolated:
         assert "_session-handoff.md" in gemini_md
 
         global_gemini_md = (REPO_ROOT / "configs" / "global_gemini.md").read_text(encoding="utf-8")
-        assert "Session Rollover Enforcer" in global_gemini_md
-        assert "_session-handoff.md" in global_gemini_md
+        assert len(global_gemini_md.encode("utf-8")) < 2000
+        assert "GEMINI.md" in global_gemini_md
 
         readme_path = REPO_ROOT / "README.md"
         if readme_path.exists():
@@ -148,8 +167,8 @@ class TestSubagentGuardIsolated:
         assert "Workspace: 'branch'" in gemini_md
 
         global_gemini_md = (REPO_ROOT / "configs" / "global_gemini.md").read_text(encoding="utf-8")
-        assert "Workspace Isolation Invariant" in global_gemini_md
-        assert "Workspace: 'branch'" in global_gemini_md
+        assert len(global_gemini_md.encode("utf-8")) < 2000
+        assert "GEMINI.md" in global_gemini_md
 
         readme_path = REPO_ROOT / "README.md"
         if readme_path.exists():

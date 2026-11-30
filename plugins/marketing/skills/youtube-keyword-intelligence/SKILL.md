@@ -1,6 +1,6 @@
 ---
 name: youtube-keyword-intelligence
-description: "Nghiên cứu, phân cụm ý định và thẩm định sâu trang kết quả tìm kiếm (SERP Audit) trên YouTube cho video dài, áp dụng thuật toán chấm điểm VKOS v3.0 (View, Evergreen, Displacement, Policy Safety) để chọn ra từ khóa số 1 cho từng nhóm nội dung."
+description: Nghiên cứu, phân cụm ý định và SERP Audit YouTube video dài bằng điểm VKOS v3.0 để chọn từ khóa số 1. Chỉ lấy gợi ý Autocomplete dùng youtube-suggest.
 ---
 
 # YouTube Keyword Intelligence & SERP Audit Engine (VKOS v3.0)

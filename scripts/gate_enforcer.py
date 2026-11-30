@@ -27,8 +27,21 @@ def main():
         print("{}")
         return
 
+    if payload.get("fullyIdle") is False:
+        print("{}")
+        return
+
     reason_stop = payload.get("terminationReason") or "NO_TOOL_CALL"
     if reason_stop != "NO_TOOL_CALL":
+        print("{}")
+        return
+
+    try:
+        execution_num = int(payload.get("executionNum") or 0)
+    except (TypeError, ValueError):
+        execution_num = 0
+
+    if payload.get("continuationActive") is True and execution_num >= MAX_GATE_RETRIES:
         print("{}")
         return
 

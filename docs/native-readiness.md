@@ -1,6 +1,6 @@
 # Native Readiness
 
-Antigravity E2E: NOT_VERIFIED. Repo tests và Codex execution chỉ chứng minh checkpoint/CLI/tool behavior được kiểm; chưa chứng minh Antigravity dispatch, context isolation, browser hay model availability.
+Antigravity E2E: NOT_VERIFIED (chu trình sản phẩm app/marketing E2E đầy đủ chưa smoke trọn vòng); tuy nhiên 4 năng lực lõi Antigravity 2.0 (`invoke_subagent`/`manage_subagents`/`send_message`, Read-only Sandbox `TypeName="research"`, Browser local preview `TypeName="browser"`, và `Workspace="share"` worktree) đã đạt `OBSERVED` trong đợt smoke 2026-11-15 (xem chi tiết ở cuối tài liệu). Repo tests và CLI execution chỉ chứng minh checkpoint/CLI/tool behavior cục bộ.
 
 | State | Nghĩa |
 | --- | --- |
@@ -9,20 +9,20 @@ Antigravity E2E: NOT_VERIFIED. Repo tests và Codex execution chỉ chứng minh
 | UNAVAILABLE | Inventory/runtime báo không có capability cần dùng |
 | NOT_VERIFIED | Chưa kiểm hoặc chưa đủ bằng chứng, không tự suy thành PASS |
 
-## Capability inventory cần điền lúc native smoke
+## Capability inventory (đồng bộ theo smoke 2026-11-15)
 
-| Capability | Baseline trong repo | Evidence cần quan sát |
+| Capability | Trạng thái hiện tại | Evidence đã quan sát / cần bổ sung |
 | --- | --- | --- |
-| Native subagent dispatch | DECLARED | Tool name/schema thật từ runtime, invocation và result; không invent define_subagent/invoke_subagent schema |
-| Independent context/actor | NOT_VERIFIED | Runtime session/context separation giữa Architect/Reviewer và Builder/QA, Researcher/Creator/Critic |
-| File read/artifact write/source write | DECLARED | Thử quyền riêng theo role và đúng paths; write metadata không chứng minh enforcement |
-| Terminal/process | DECLARED | Command/cwd/exit/log thật, capability riêng file-write |
-| Browser local preview | NOT_VERIFIED | URL, viewport/interactions/console/screenshots từng UI AC |
-| Branch/worktree checkout | NOT_VERIFIED | Actual checkout/path, staged/unstaged/untracked manifest QA nhận |
+| Native subagent dispatch | OBSERVED (2026-11-15) | Đã gọi thực tế `invoke_subagent` (`research`, `self`, `browser`), `manage_subagents`, `send_message` |
+| Independent context/actor | OBSERVED (2026-11-15) | Runtime tạo conversationId tách biệt cho từng SubAgent; E2E trọn vòng app/marketing vẫn cần verify thêm |
+| File read/artifact write/source write | OBSERVED (2026-11-15) | `TypeName="research"` vô hiệu hóa native write tools; `TypeName="self"` giữ quyền ghi |
+| Terminal/process | OBSERVED (2026-11-15) | Command/cwd/exit/log thật, tách biệt khỏi quyền file-write |
+| Browser local preview | OBSERVED (2026-11-15) | Xác minh `http://127.0.0.1:18923/index.html`, click DOM + `BROWSER_HOST_FACTS` + screenshot; `file://` bị chặn |
+| Branch/worktree checkout | OBSERVED (2026-11-15) | `Workspace="share"` tạo git worktree cô lập (`subagent-Builder-...`), giữ workspace gốc sạch |
 | MCP/search/platform access | DECLARED | Inventory/connectivity/source evidence, ghi missing quota/token/coverage |
-| Config model tiers | DECLARED | Lựa chọn hiện hữu pro/flash metadata, chưa có model-call adapter hay availability proof |
-| Sandbox enforcement | NOT_VERIFIED | Kiểm runtime restrictions thực tế; prompt whitelist không cưỡng chế sandbox |
-| Native app/marketing E2E | NOT_VERIFIED | Hai smoke recipes dưới chạy trọn gate với artifacts hiện tại |
+| Config model tiers | DECLARED | Lựa chọn chuẩn Antigravity 2.0 (`inherit`, `pro`, `flash`, `flash_lite`) trong `configs/harness_config.json` |
+| Sandbox enforcement | OBSERVED (2026-11-15) | Đã xác nhận read-only sandbox cho `TypeName="research"` và worktree cô lập cho `Workspace="share"` |
+| Native app/marketing E2E | NOT_VERIFIED | Hai smoke recipes dưới cần chạy trọn gate với artifacts hiện tại |
 
 Không gộp tool access và write_tools: terminal/MCP/browser có schema/quyền riêng. OBSERVED ở Codex không tự chuyển capability Antigravity thành OBSERVED.
 

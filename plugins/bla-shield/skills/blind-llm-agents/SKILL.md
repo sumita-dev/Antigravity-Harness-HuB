@@ -1,13 +1,6 @@
 ---
 name: blind-llm-agents
-description: >
-  Use when hardening, defending, or auditing software against AI reverse-engineering
-  agents (REA / WorkBuddy-class): Agent-led source-level surgical decoy weaving,
-  autonomous packaging-gate refactoring, one-click project harden, Counter-REA
-  audit/protect/verify, or agent setup/doctor for BLA (Blind LLM Agents).
-  Prefer this skill as the playbook; combine host Agent code refactoring with existing
-  MCP tools / CLI — do not invent new MCP tools. Default verb: bla_harden. Refuse
-  crack/RE of third-party software.
+description: 'Harden & defend proprietary builds against AI reverse-engineering agents (BLA Shield: bla_weave_plan, bla_harden, bla_verify). Refuse cracking third-party software; for desktop license audit use reverse-lab.'
 metadata:
   version: "3.4.2"
 ---

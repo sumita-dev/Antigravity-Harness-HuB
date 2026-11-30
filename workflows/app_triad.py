@@ -11,23 +11,27 @@ Invoked via Antigravity `run_workflow` tool:
             "spec_sha256": "<optional-64-hex-sha256>",
             "max_critique_rounds": 2,
             "max_qa_rounds": 2,
+            "max_total_cycles": 3,
             "parallel_qa": False,  # Optional: run QA Audit + Security/Static check in parallel
+            "qa_workspace": "inherit",  # Optional: "inherit" (with branch sync guard) or "share"
         },
     )
 
 Conventions (per `run-workflow/SKILL.md`):
-- Uses `phase()`, `agent(prompt, schema, role, type_name, workspace, model)`, `parallel()`, `log()`, and `args`.
+- Uses `phase()`, `agent(prompt, schema, role, type_name, workspace, model)`, `parallel(items, fn)`, `log()`, and `args`.
 - Schemas `CRITIQUE_VERDICT_SCHEMA` and `AUDIT_VERDICT_SCHEMA` are aligned 1:1 with
   `CritiqueVerdictSchema.to_json_schema()` and `AuditVerdictSchema.to_json_schema()` in
   `harness/triad_protocol.py` (inlined here because `run_workflow` scripts cannot import local modules).
-- Explicit Model Tiering: Maker (`inherit`, `workspace="share"`), Code Critic (`model="inherit"`),
+- Explicit Model Tiering: Maker (`inherit`, `workspace="share"`), Code Critic (`type_name="research"`, `model="inherit"`),
   QA Auditor (`model="flash"`).
-- Deterministic Circuit Breakers: `max_critique_rounds=2`, `max_qa_rounds=2`.
+- Deterministic Circuit Breakers: `max_critique_rounds=2`, `max_qa_rounds=2`, `max_total_cycles=3`
+  (counts rejection/remediation cycles rather than APPROVE passes).
 """
 
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Dict
 
 # Aligned with harness.triad_protocol.CritiqueVerdictSchema.to_json_schema()
@@ -119,6 +123,7 @@ MAKER_HANDOFF_SCHEMA: Dict[str, Any] = {
     "type": "object",
     "properties": {
         "status": {"type": "string", "enum": ["READY_FOR_CRITIC", "BLOCKED"]},
+        "workspace_path": {"type": "string"},
         "branch": {"type": "string"},
         "commit_sha": {"type": "string"},
         "modified_files": {"type": "array", "items": {"type": "string"}},
@@ -126,8 +131,25 @@ MAKER_HANDOFF_SCHEMA: Dict[str, Any] = {
         "test_exit_code": {"type": "integer"},
         "summary": {"type": "string"},
     },
-    "required": ["status", "modified_files", "summary"],
+    "required": ["status", "workspace_path", "branch", "commit_sha", "modified_files", "summary"],
 }
+
+
+def _format_workspace_sync_context(maker_handoff: Dict[str, Any], sync_note: str = "") -> str:
+    """Build explicit branch/worktree coordinates so Critic and QA never audit stale parent HEAD."""
+    ws_path = str(maker_handoff.get("workspace_path") or "").strip() or "N/A"
+    branch = str(maker_handoff.get("branch") or "").strip() or "N/A"
+    commit_sha = str(maker_handoff.get("commit_sha") or "").strip() or "N/A"
+    lines = [
+        "Branch/Workspace Verification Coordinates (Anti-VULN-05):",
+        f"- workspace_path: {ws_path}",
+        f"- branch: {branch}",
+        f"- commit_sha: {commit_sha}",
+        "- Inspect/verify changes strictly against this exact workspace_path/commit_sha (never stale parent HEAD).",
+    ]
+    if sync_note:
+        lines.append(f"- workspace_sync_status: {sync_note}")
+    return "\n".join(lines)
 
 
 async def run_app_triad(workflow_args: Dict[str, Any]) -> Dict[str, Any]:
@@ -141,6 +163,8 @@ async def run_app_triad(workflow_args: Dict[str, Any]) -> Dict[str, Any]:
     max_qa_rounds = int(workflow_args.get("max_qa_rounds", 2))
     max_total_cycles = int(workflow_args.get("max_total_cycles", 3))
     parallel_qa = bool(workflow_args.get("parallel_qa", False))
+    qa_workspace = str(workflow_args.get("qa_workspace") or "inherit").strip() or "inherit"
+    sync_before_qa = bool(workflow_args.get("sync_before_qa", True))
     total_cycles = 0
 
     # 1. Stateful Maker (Builder) handle in isolated share workspace
@@ -152,32 +176,38 @@ async def run_app_triad(workflow_args: Dict[str, Any]) -> Dict[str, Any]:
         model="inherit",
     )
     maker_prompt = (
+        "# FIXED PREFIX: SYSTEM INVARIANTS & ROLE SPECIFICATION\n"
         "Role: App Builder (Maker).\n"
         "Invariants: Follow Karpathy principles, run deterministic tests/linters before handoff, "
-        "commit changes on your branch, and never hardcode secrets.\n"
+        "commit changes on your branch, report exact workspace_path + branch + commit_sha in handoff, "
+        "and never hardcode secrets.\n"
         f"Spec SHA256: {spec_sha256 or 'N/A'}\n\n"
+        "# VARIABLE TASK BRIEF:\n"
         f"Task:\n{task}"
     )
     maker_handoff = await maker(maker_prompt, schema=MAKER_HANDOFF_SCHEMA)
     log(f"Maker handoff: {json.dumps(maker_handoff, ensure_ascii=False)}")
 
-    # 2. Code Critic loop (max_critique_rounds = 2, total_cycles <= max_total_cycles)
+    # 2. Code Critic loop (read-only research sandbox, max_critique_rounds = 2)
     critique_verdict: Dict[str, Any] = {}
     for round_idx in range(1, max_critique_rounds + 1):
-        total_cycles += 1
-        phase(f"Code Critique (Round {round_idx}/{max_critique_rounds}, Cycle {total_cycles}/{max_total_cycles})")
+        phase(f"Code Critique (Round {round_idx}/{max_critique_rounds}, Rejections {total_cycles}/{max_total_cycles})")
+        sync_ctx = _format_workspace_sync_context(maker_handoff)
         critic_prompt = (
-            "Role: Code Critic (Independent Reviewer).\n"
-            "Invariants: Read full context, verify GAPs, logic, edge cases, and AC coverage. "
-            "Do NOT edit code. If REJECT, provide non-empty actionable findings.\n\n"
+            "# FIXED PREFIX: SYSTEM INVARIANTS & ROLE SPECIFICATION\n"
+            "Role: Code Critic (Independent Read-Only Reviewer).\n"
+            "Invariants: Read full context at Maker's workspace_path/commit_sha, verify GAPs, logic, edge cases, "
+            "and AC coverage. Do NOT edit code. If REJECT, provide non-empty actionable findings.\n\n"
+            "# VARIABLE TASK BRIEF:\n"
             f"Task:\n{task}\n\n"
+            f"{sync_ctx}\n\n"
             f"Maker Handoff:\n{json.dumps(maker_handoff, ensure_ascii=False)}"
         )
         critique_verdict = await agent(
             prompt=critic_prompt,
             schema=CRITIQUE_VERDICT_SCHEMA,
             role=f"Code Critic (R{round_idx})",
-            type_name="self",
+            type_name="research",
             workspace="inherit",
             model="inherit",
         )
@@ -186,6 +216,7 @@ async def run_app_triad(workflow_args: Dict[str, Any]) -> Dict[str, Any]:
         if critique_verdict.get("verdict") == "APPROVE":
             break
 
+        total_cycles += 1
         if (
             round_idx >= max_critique_rounds
             or total_cycles >= max_total_cycles
@@ -203,8 +234,10 @@ async def run_app_triad(workflow_args: Dict[str, Any]) -> Dict[str, Any]:
 
         phase(f"Maker Remediation for Critique (Round {round_idx})")
         fix_prompt = (
+            "# FIXED PREFIX: SYSTEM INVARIANTS & ROLE SPECIFICATION\n"
             "Role: App Builder (Maker) — Remediation.\n"
-            "Fix every finding raised by Code Critic, re-run tests, and commit.\n\n"
+            "Fix every finding raised by Code Critic, re-run tests, commit, and return updated workspace_path/branch/commit_sha.\n\n"
+            "# VARIABLE TASK BRIEF:\n"
             f"Critic Findings:\n{json.dumps(critique_verdict, ensure_ascii=False)}"
         )
         maker_handoff = await maker(fix_prompt, schema=MAKER_HANDOFF_SCHEMA)
@@ -223,39 +256,67 @@ async def run_app_triad(workflow_args: Dict[str, Any]) -> Dict[str, Any]:
             log(f"Total cycle circuit breaker triggered: {json.dumps(result, ensure_ascii=False)}")
             return result
 
-        total_cycles += 1
-        phase(f"QA Audit (Round {qa_idx}/{max_qa_rounds}, Cycle {total_cycles}/{max_total_cycles})")
+        sync_note = f"qa_workspace={qa_workspace}"
+        maker_commit = str(maker_handoff.get("commit_sha") or "").strip()
+        maker_ws_path = str(maker_handoff.get("workspace_path") or "").strip()
+        if qa_workspace == "inherit" and sync_before_qa and maker_commit:
+            if not re.fullmatch(r"[0-9a-fA-F]{7,40}", maker_commit):
+                sync_note = (
+                    f"invalid commit_sha rejected ({maker_commit!r}); "
+                    f"refused shell sync; QA MUST inspect workspace_path={maker_ws_path}"
+                )
+            else:
+                call_tool_fn = globals().get("call_tool")
+                if callable(call_tool_fn):
+                    try:
+                        sync_cmd = f"git rev-parse --verify {maker_commit}"
+                        await call_tool_fn(
+                            "run_command",
+                            {"CommandLine": sync_cmd, "WaitMsBeforeAsync": 5000, "toolSummary": "Verify Maker commit sync"},
+                        )
+                        sync_note = f"verified commit_sha={maker_commit} available for QA sync"
+                    except Exception as exc:
+                        sync_note = f"sync check warning ({exc}); QA MUST run tests inside workspace_path={maker_ws_path}"
+                else:
+                    sync_note = f"QA MUST run tests inside workspace_path={maker_ws_path} at commit_sha={maker_commit}"
+
+        sync_ctx = _format_workspace_sync_context(maker_handoff, sync_note=sync_note)
+        phase(f"QA Audit (Round {qa_idx}/{max_qa_rounds}, Rejections {total_cycles}/{max_total_cycles})")
         qa_prompt = (
+            "# FIXED PREFIX: SYSTEM INVARIANTS & ROLE SPECIFICATION\n"
             "Role: QA Auditor (Independent Verifier).\n"
-            "Invariants: Rerun test suite deterministically, verify physical paths, zero secrets, "
+            "Invariants: Rerun test suite deterministically against Maker's exact workspace_path/commit_sha "
+            "(never stale parent HEAD), verify physical paths, zero secrets, "
             "and attach executed_commands with exit_code == 0 for APPROVE.\n\n"
+            "# VARIABLE TASK BRIEF:\n"
             f"Task:\n{task}\n\n"
+            f"{sync_ctx}\n\n"
             f"Maker Handoff:\n{json.dumps(maker_handoff, ensure_ascii=False)}\n\n"
             f"Code Critic Verdict:\n{json.dumps(critique_verdict, ensure_ascii=False)}"
         )
         if parallel_qa:
             sec_prompt = (
+                "# FIXED PREFIX: SYSTEM INVARIANTS & ROLE SPECIFICATION\n"
                 "Role: Security & Static Verifier (Parallel QA).\n"
-                "Invariants: Scan modified files for hardcoded secrets, injection risks, and AST/lint errors; "
-                "attach executed_commands with exit_code == 0 for APPROVE.\n\n"
+                "Invariants: Scan modified files at Maker's exact workspace_path/commit_sha for hardcoded secrets, "
+                "injection risks, and AST/lint errors; attach executed_commands with exit_code == 0 for APPROVE.\n\n"
+                "# VARIABLE TASK BRIEF:\n"
                 f"Task:\n{task}\n\n"
+                f"{sync_ctx}\n\n"
                 f"Maker Handoff:\n{json.dumps(maker_handoff, ensure_ascii=False)}"
             )
+            qa_specs = [
+                (f"QA Auditor (R{qa_idx})", qa_prompt),
+                (f"Security Verifier (R{qa_idx})", sec_prompt),
+            ]
             qa_verdict, sec_verdict = await parallel(
-                agent(
-                    prompt=qa_prompt,
+                qa_specs,
+                lambda spec: agent(
+                    prompt=spec[1],
                     schema=AUDIT_VERDICT_SCHEMA,
-                    role=f"QA Auditor (R{qa_idx})",
+                    role=spec[0],
                     type_name="self",
-                    workspace="inherit",
-                    model="flash",
-                ),
-                agent(
-                    prompt=sec_prompt,
-                    schema=AUDIT_VERDICT_SCHEMA,
-                    role=f"Security Verifier (R{qa_idx})",
-                    type_name="self",
-                    workspace="inherit",
+                    workspace=qa_workspace,
                     model="flash",
                 ),
             )
@@ -278,7 +339,7 @@ async def run_app_triad(workflow_args: Dict[str, Any]) -> Dict[str, Any]:
                 schema=AUDIT_VERDICT_SCHEMA,
                 role=f"QA Auditor (R{qa_idx})",
                 type_name="self",
-                workspace="inherit",
+                workspace=qa_workspace,
                 model="flash",
             )
         log(f"QA Auditor R{qa_idx} verdict: {qa_verdict.get('verdict')}")
@@ -294,6 +355,7 @@ async def run_app_triad(workflow_args: Dict[str, Any]) -> Dict[str, Any]:
             log(f"App Triad APPROVED: {json.dumps(result, ensure_ascii=False)}")
             return result
 
+        total_cycles += 1
         if (
             qa_idx >= max_qa_rounds
             or total_cycles >= max_total_cycles
@@ -311,8 +373,11 @@ async def run_app_triad(workflow_args: Dict[str, Any]) -> Dict[str, Any]:
 
         phase(f"Maker Remediation for QA (Round {qa_idx})")
         qa_fix_prompt = (
+            "# FIXED PREFIX: SYSTEM INVARIANTS & ROLE SPECIFICATION\n"
             "Role: App Builder (Maker) — QA Remediation.\n"
-            "Fix every test failure or defect reported by QA Auditor and re-run tests.\n\n"
+            "Fix every test failure or defect reported by QA Auditor, re-run tests, commit, "
+            "and return updated workspace_path/branch/commit_sha.\n\n"
+            "# VARIABLE TASK BRIEF:\n"
             f"QA Findings:\n{json.dumps(qa_verdict, ensure_ascii=False)}"
         )
         maker_handoff = await maker(qa_fix_prompt, schema=MAKER_HANDOFF_SCHEMA)

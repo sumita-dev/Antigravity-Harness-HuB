@@ -310,6 +310,7 @@ def sync_workspace_for_qa(
     target_workspace: Union[str, Path],
     repo_root: Optional[Union[str, Path]] = None,
     allow_dirty: bool = False,
+    allow_primary_detach: bool = False,
 ) -> Dict[str, Any]:
     """Đồng bộ mã nguồn từ nhánh làm việc của Maker sang workspace của QA Auditor (Chống VULN-05 Branch Blindness).
 
@@ -374,8 +375,18 @@ def sync_workspace_for_qa(
             )
             return result
 
-        # Nếu target_workspace là chính root repo hoặc worktree khác có .git
-        if target_dir.exists() and (target_dir / ".git").exists():
+        # Nếu target_workspace là worktree có .git (file) hoặc primary repo checkout (.git dir)
+        target_git = target_dir / ".git"
+        if target_dir.exists() and target_git.exists():
+            is_primary_checkout = target_git.is_dir()
+            if is_primary_checkout and not allow_primary_detach:
+                result["synced"] = False
+                result["message"] = (
+                    f"Từ chối chạy 'git checkout --detach' trực tiếp trên primary repo checkout '{target_dir}' "
+                    "(.git là thư mục, không phải linked git worktree). Hãy dùng worktree riêng hoặc truyền allow_primary_detach=True."
+                )
+                return result
+
             checkout_cp = subprocess.run(
                 ["git", "checkout", "--detach", commit_sha],
                 cwd=str(target_dir),

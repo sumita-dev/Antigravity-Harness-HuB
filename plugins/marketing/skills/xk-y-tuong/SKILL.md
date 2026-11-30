@@ -1,6 +1,6 @@
 ---
 name: xk-y-tuong
-description: Bước 2 trong bộ skill "Xây kênh sau giờ làm" của Duy Muối. Từ hồ sơ kênh, đào chất liệu thật trong công việc và đời sống của người dùng, chọn hình thức quay hợp nguồn lực (lộ mặt hay không, tự quay hay có người quay), rồi lên mạch 10–15 video đầu gồm 2–3 tuyến nội dung và 1–2 khuôn lặp lại, mỗi video có câu mở và cảnh cần quay. Dùng khi người dùng nói "lên 15 video đầu", "lên 3 video đầu", "lên 15 video tiếp", "cho mình ý tưởng", "tuần này quay gì", "hết ý tưởng", "mình nên quay dạng gì", "sợ camera thì quay sao", "nghiên cứu kênh cùng ngách", "bí ý tưởng", "không biết học ai", "cho mình từ khóa", "video mẫu để học", "tìm trên Douyin", "video này nên dài bao lâu". Chưa có hồ sơ kênh thì chạy xk-dinh-huong trước; cần viết kịch bản chi tiết cho 1 video thì xk-kich-ban.
+description: 'Bước 2 Xây kênh sau giờ làm: đào chất liệu thật từ hồ sơ kênh, chọn kiểu quay và lên mạch 10–15 video đầu. Chưa có hồ sơ dùng xk-dinh-huong; viết kịch bản dùng xk-kich-ban.'
 ---
 
 # Bước 2. Chất liệu và mạch 15 video đầu

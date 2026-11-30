@@ -38,7 +38,7 @@ Trước khi chuyển sang module kế tiếp:
 ---
 
 ## 3. Rào Chắn Tự Động Trong Hệ Thống (Built-in Invariants)
-- **Anti-Scope-Reduction Guard:** Quy định tại `GEMINI.md` (Mục 14).
+- **Anti-Scope-Reduction Guard:** Quy định tại `GEMINI.md` (Mục 1.12).
 - **2-Tier Definition of Done:** Bắt buộc Tầng State & Tầng Lifecycle (`verification-before-completion`).
 - **Feature Parity Inventory:** Bắt buộc đối soát AST và sự kiện (`anti-hallucination-guard`).
 

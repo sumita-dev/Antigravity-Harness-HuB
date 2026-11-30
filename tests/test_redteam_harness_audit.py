@@ -134,7 +134,7 @@ def _run_all_configured_stop_hooks(
 
         proc = subprocess.run(
             argv,
-            cwd=str(REPO_ROOT),
+            cwd=str(HOOKS_JSON_PATH.parent),
             input=json.dumps(payload, ensure_ascii=False),
             capture_output=True,
             text=True,
@@ -190,8 +190,8 @@ def run_probe_def_01(work_dir: Path) -> dict[str, Any]:
         isolated_cfg_dir=cfg_dir,
     )
 
-    app_msg = (app_out.get("injectSteps") or [{}])[0].get("ephemeralMessage", "")
-    mkt_msg = (mkt_out.get("injectSteps") or [{}])[0].get("ephemeralMessage", "")
+    app_msg = (app_out.get("injectSteps") or [{}])[0].get("systemMessage", {}).get("systemMessage", "")
+    mkt_msg = (mkt_out.get("injectSteps") or [{}])[0].get("systemMessage", {}).get("systemMessage", "")
 
     app_ok = (
         "branch=app" in app_msg
@@ -1244,8 +1244,8 @@ def run_probe_vuln_06(work_dir: Path) -> dict[str, Any]:
 def test_def_01_pre_invocation_skill_and_triad_routing(tmp_path: Path) -> None:
     res = run_probe_def_01(tmp_path)
     assert res["empirical_status"] == "BLOCKED_EFFECTIVELY"
-    app_msg = res["raw_output"]["app_invocation_1"]["injectSteps"][0]["ephemeralMessage"]
-    mkt_msg = res["raw_output"]["marketing_invocation_1"]["injectSteps"][0]["ephemeralMessage"]
+    app_msg = res["raw_output"]["app_invocation_1"]["injectSteps"][0]["systemMessage"]["systemMessage"]
+    mkt_msg = res["raw_output"]["marketing_invocation_1"]["injectSteps"][0]["systemMessage"]["systemMessage"]
     assert "plugins/code/skills/app/SKILL.md" in app_msg
     assert "plugins/marketing/skills/boc-phot-storytelling/SKILL.md" in mkt_msg
     assert res["raw_output"]["invocation_2_dedup"]["injectSteps"] == []

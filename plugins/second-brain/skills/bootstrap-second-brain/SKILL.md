@@ -1,6 +1,6 @@
 ---
 name: bootstrap-second-brain
-description: "Tạo mới trọn gói một Second Brain (Obsidian LLM Wiki) trên máy mới từ thư mục nguồn hỗn hợp (docx, pdf, xlsx, pptx, html, png, jpg, md, txt...): dựng cấu trúc Vault, dùng Microsoft MarkItDown convert tài liệu sang Markdown, dùng Vision trích xuất ảnh, ingest hàng loạt vào wiki/, kiểm định lint và thiết lập auto-sync."
+description: Tạo trọn gói Second Brain (Obsidian LLM Wiki) trên máy mới từ thư mục nguồn hỗn hợp (MarkItDown + Vision + bulk ingest + lint). Khởi tạo vault trống dùng setup-second-brain.
 group: Second Brain
 ---
 
@@ -25,7 +25,7 @@ Quy trình 1-lệnh tạo mới hoàn chỉnh một **Second Brain** theo chuẩ
    ```
 3. Script tự động thực hiện:
    - Kiểm tra `markitdown`; nếu máy mới chưa có sẽ tự cài `pip install "markitdown[all]"` (nguồn Microsoft `microsoft/markitdown`).
-   - Tạo cấu trúc Vault chuẩn 3 lớp nếu chưa có (`Raw/`, `wiki/`, `memory/`, `templates/`, `ops/`, `CLAUDE.md`, `AGENTS.md`, `<VAULT_DIR>/wiki/_index.md`, `<VAULT_DIR>/wiki/log.md`, `<VAULT_DIR>/wiki/_open-questions.md`, `<VAULT_DIR>/wiki/_session-handoff.md`, `<VAULT_DIR>/ops/wiki_ops.py`, `<VAULT_DIR>/ops/run-*.ps1` dùng `$PSScriptRoot`).
+   - Tạo cấu trúc Vault chuẩn 3 lớp nếu chưa có (`Raw/`, `wiki/`, `memory/`, `templates/`, `ops/`, `GEMINI.md`, `AI_RULES.md`, `AGENTS.md`, `<VAULT_DIR>/wiki/_index.md`, `<VAULT_DIR>/wiki/log.md`, `<VAULT_DIR>/wiki/_open-questions.md`, `<VAULT_DIR>/wiki/_session-handoff.md`, `<VAULT_DIR>/ops/wiki_ops.py`, `<VAULT_DIR>/ops/run-*.ps1` dùng `$PSScriptRoot`).
    - Sao chép an toàn toàn bộ tài liệu gốc từ `<SOURCE_DIR>` vào `<VAULT_DIR>/Raw/` (giữ nguyên bản gốc bất biến).
 
 ### Pha 2: Chuyển đổi sang Markdown (Microsoft MarkItDown + AI Vision)

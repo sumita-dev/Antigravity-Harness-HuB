@@ -111,6 +111,50 @@ class TestUniversalHardGate(unittest.TestCase):
         _, out3 = run_hook(ENFORCER, self._base_payload())
         self.assertEqual(out3, {})
 
+    def test_5_p0_fully_idle_false_ignored_md_and_workflows_top_level_await(self):
+        # fullyIdle=False must return {} immediately without blocking
+        bad_py = self.tmp_path / "broken_idle.py"
+        bad_py.write_text("def broken(:\n    pass\n", encoding="utf-8")
+        p_track = self._base_payload()
+        p_track["toolCall"] = {"name": "write_file", "args": {"Path": str(bad_py)}}
+        run_hook(TRACKER, p_track)
+
+        p_not_idle = self._base_payload()
+        p_not_idle["fullyIdle"] = False
+        rc, out = run_hook(ENFORCER, p_not_idle)
+        self.assertEqual(rc, 0)
+        self.assertEqual(out, {})
+
+        # Markdown inside brain/scratch/wiki/memory must be ignored by gate_tracker
+        scratch_md = self.tmp_path / "scratch" / "draft.md"
+        scratch_md.parent.mkdir(parents=True, exist_ok=True)
+        scratch_md.write_text("Xem [link thiếu](./missing.md)\n", encoding="utf-8")
+        p_md = self._base_payload()
+        p_md["conversationId"] = "test-gate-md-exempt"
+        p_md["toolCall"] = {"name": "write_file", "args": {"Path": str(scratch_md)}}
+        run_hook(TRACKER, p_md)
+
+        p_md_stop = self._base_payload()
+        p_md_stop["conversationId"] = "test-gate-md-exempt"
+        rc, out_md = run_hook(ENFORCER, p_md_stop)
+        self.assertEqual(rc, 0)
+        self.assertEqual(out_md, {})
+
+        # workflows/*.py with top-level await must pass audit_code
+        wf_py = self.tmp_path / "workflows" / "sample_wf.py"
+        wf_py.parent.mkdir(parents=True, exist_ok=True)
+        wf_py.write_text("async def f():\n    return 1\nres = await f()\n", encoding="utf-8")
+        p_wf = self._base_payload()
+        p_wf["conversationId"] = "test-gate-wf"
+        p_wf["toolCall"] = {"name": "write_file", "args": {"Path": str(wf_py)}}
+        run_hook(TRACKER, p_wf)
+
+        p_wf_stop = self._base_payload()
+        p_wf_stop["conversationId"] = "test-gate-wf"
+        rc, out_wf = run_hook(ENFORCER, p_wf_stop)
+        self.assertEqual(rc, 0)
+        self.assertEqual(out_wf, {})
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -10,23 +10,27 @@
   },
   "session_telemetry": {
     "green": {
-      "max_bytes": 204800,
+      "max_tokens": 350000,
+      "max_bytes_fallback": 614400,
       "max_turns": 35,
       "status": "GREEN",
       "description": "Phiên làm việc an toàn, hiệu năng ngữ cảnh tối ưu."
     },
     "yellow": {
-      "min_bytes": 204801,
+      "min_tokens": 350001,
+      "min_bytes_fallback": 614401,
       "min_turns": 36,
       "status": "YELLOW",
       "description": "Cảnh báo sớm: Ngữ cảnh sắp đầy, khuyến nghị Sếp gõ /compact hoặc hoàn tất tác vụ."
     },
     "red": {
-      "min_bytes": 256000,
+      "min_tokens": 550000,
+      "min_bytes_fallback": 1048576,
       "min_turns": 41,
       "status": "RED",
       "description": "Ngắt mạch bắt buộc: Ngữ cảnh chạm trần, bắt buộc kết xuất _session-handoff.md và gõ /compact."
-    }
+    },
+    "stale_session_seconds": 3600
   },
   "triad_protocol": {
     "max_critic_rounds": 2,

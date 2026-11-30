@@ -1,6 +1,6 @@
 ---
 name: sdd-spec-kit
-description: "Quy chuẩn Spec-Driven Development (SDD) từ GitHub Spec Kit: Specify -> Plan -> Tasks -> Implement kèm Hiến pháp dự án (Constitution) và Clarify trước khi lập trình."
+description: Quy chuẩn Spec-Driven Development (Constitution, Specify → Plan → Tasks → Implement) kèm Clarify trước khi code. Không thay thế vòng lặp Builder-QA của app.
 ---
 
 # SDD Spec-Kit: Spec-Driven Development cho Antigravity 2.0

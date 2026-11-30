@@ -1,6 +1,6 @@
 ---
 name: social-publisher
-description: "Đăng tải và lên lịch phát hành video lên Facebook Page (Graph Video API v21.0) và YouTube (Data API v3 Resumable Upload) thông qua các script Python stdlib thuần."
+description: Đăng tải và lên lịch phát hành video lên Facebook Page (Graph API v21.0) và YouTube (Data API v3) bằng script Python stdlib thuần.
 ---
 
 # Social Publisher (`social-publisher`)

@@ -20,12 +20,25 @@ import yaml
 FRONTMATTER = re.compile(r"\A---\s*\n(.*?)\n---\s*(?:\n|\Z)", re.DOTALL)
 LINK = re.compile(r"!?\[[^\]]*\]\(([^)]+)\)")
 LOCAL_CHECKOUT = re.compile(r"(?i)(?:file:///|[A-Z]:[/\\])[^\s)]*(?:antigravity-harness-hub|antigravity-harness)")
+OBSOLETE_TOOL_OR_BRAND = re.compile(r"(?:\bview_file\b|chat\s+Claude|Claude\s+dựng)", re.IGNORECASE)
+MAX_DESCRIPTION_BYTES = 350
+UTF8_BOM = b"\xef\xbb\xbf"
+
+
+def _discover_skill_files(root: Path) -> list[Path]:
+    found: list[Path] = []
+    for base in (root / "plugins", root / ".agents" / "skills"):
+        if base.is_dir():
+            for p in base.rglob("SKILL.md"):
+                if "node_modules" not in p.parts:
+                    found.append(p)
+    return sorted(found)
 
 
 def lint(root: Path) -> list[str]:
     errors: list[str] = []
     skills: dict[str, list[Path]] = defaultdict(list)
-    skill_files = sorted(p for p in (root / "plugins").rglob("SKILL.md") if "node_modules" not in p.parts)
+    skill_files = _discover_skill_files(root)
     for path in skill_files:
         relative = path.relative_to(root).as_posix()
         text = path.read_text(encoding="utf-8")
@@ -48,8 +61,19 @@ def lint(root: Path) -> list[str]:
             skills[name].append(path)
         if not isinstance(description, str) or not description.strip():
             errors.append(f"{relative}: missing required description")
+        else:
+            desc_bytes = len(description.encode("utf-8"))
+            if desc_bytes > MAX_DESCRIPTION_BYTES:
+                errors.append(
+                    f"{relative}: description exceeds budget ({desc_bytes} bytes > {MAX_DESCRIPTION_BYTES} bytes)"
+                )
         if LOCAL_CHECKOUT.search(text):
             errors.append(f"{relative}: contains absolute local file reference")
+        obsolete_match = OBSOLETE_TOOL_OR_BRAND.search(text)
+        if obsolete_match:
+            errors.append(
+                f"{relative}: contains obsolete tool/brand reference '{obsolete_match.group(0)}'"
+            )
         for target in LINK.findall(text):
             target = target.strip().split()[0].strip("<>") if target.strip() else ""
             if not target or target.lower() in ("url", "your-url") or target.startswith(("https://", "http://", "mailto:", "#")):
@@ -94,6 +118,22 @@ def lint(root: Path) -> list[str]:
     for name in sorted(skills):
         if name not in routes and name not in direct_only:
             errors.append(f"skill {name}: unclassified (add a route or skill_direct_only entry)")
+
+    plugins_dir = root / "plugins"
+    if plugins_dir.is_dir():
+        for json_name in ("plugin.json", "mcp_config.json"):
+            for json_path in sorted(plugins_dir.rglob(json_name)):
+                if "node_modules" in json_path.parts:
+                    continue
+                try:
+                    raw = json_path.read_bytes()
+                except OSError as exc:
+                    errors.append(f"{json_path.relative_to(root).as_posix()}: cannot read bytes: {exc}")
+                    continue
+                if raw.startswith(UTF8_BOM):
+                    errors.append(
+                        f"{json_path.relative_to(root).as_posix()}: forbidden UTF-8 BOM (EF BB BF) detected"
+                    )
     return errors
 
 
@@ -105,7 +145,7 @@ def main() -> int:
     if errors:
         print("\n".join(f"ERROR: {error}" for error in errors))
         return 1
-    print(f"Skill integrity OK: {len(list((args.root / 'plugins').rglob('SKILL.md')))} skills checked.")
+    print(f"Skill integrity OK: {len(_discover_skill_files(args.root.resolve()))} skills checked.")
     return 0
 
 

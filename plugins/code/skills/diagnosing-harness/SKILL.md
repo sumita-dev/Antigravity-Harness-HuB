@@ -70,7 +70,7 @@ Khi phát hiện lỗi ở bước $N$:
 Báo cáo kiểm toán tổng hợp theo 7 chiều kỹ thuật:
 
 1. **Dòng Thời Gian Kỹ Năng (Skill Timeline):** Thứ tự kích hoạt các skill và subagent; kỹ năng nào bị gọi nhầm hoặc bỏ qua.
-2. **Lặp Lại Công Việc (Repeated Work):** Các lệnh gọi công cụ trùng lặp (`view_file`, `grep` vô nghĩa) không tạo ra giá trị mới.
+2. **Lặp Lại Công Việc (Repeated Work):** Các lệnh gọi công cụ trùng lặp (`read_file`, `grep` vô nghĩa) không tạo ra giá trị mới.
 3. **Bám Sát Kế Hoạch (Plan Adherence):** Mức độ bám sát Spec ban đầu; độ chệch hướng sau sự kiện context compaction.
 4. **Chi Phí & Thời Gian (Cost & Time):** Wall-clock duration từng turn; xác định điểm nghẽn làm bùng nổ token.
 5. **Trở Ngại & Vấp Ngã (Stumbles):** Danh sách tool failures, command exit code khác 0, ngoại lệ hệ thống.

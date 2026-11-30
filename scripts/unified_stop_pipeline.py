@@ -132,6 +132,9 @@ def run_unified_stop_pipeline(
     if execution_num > max_retries:
         return {"decision": "allow"}
 
+    if payload.get("continuationActive") is True and execution_num >= max_retries:
+        return {"decision": "allow"}
+
     transcript_path = payload.get("transcriptPath")
     if not transcript_path or not isinstance(transcript_path, str):
         return {"decision": "allow"}
@@ -170,36 +173,22 @@ def run_unified_stop_pipeline(
         if not blocking_results:
             return {"decision": "allow"}
         if len(blocking_results) == 1:
-            return blocking_results[0]
+            single = dict(blocking_results[0])
+            single.pop("system_instruction", None)
+            if single.get("decision") == "block":
+                single["decision"] = "continue"
+            return single
 
-        merged_decision = (
-            "block"
-            if any(res.get("decision") == "block" for res in blocking_results)
-            else "continue"
-        )
         reasons = [
             str(res.get("reason") or "").strip()
             for res in blocking_results
             if str(res.get("reason") or "").strip()
         ]
         merged_reason = "\n".join(reasons)
-        merged: dict[str, str] = {
-            "decision": merged_decision,
+        return {
+            "decision": "continue",
             "reason": merged_reason,
         }
-        has_escalated = any(
-            "[ESCALATED_HARD_STOP]" in str(res.get("system_instruction") or "")
-            or "[ESCALATED_HARD_STOP]" in str(res.get("reason") or "")
-            for res in blocking_results
-        )
-        if has_escalated:
-            sys_parts = [
-                str(res.get("system_instruction") or "").strip()
-                for res in blocking_results
-                if str(res.get("system_instruction") or "").strip()
-            ]
-            merged["system_instruction"] = "\n".join(sys_parts) if sys_parts else merged_reason
-        return merged
 
 
 def main() -> None:

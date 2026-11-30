@@ -49,7 +49,8 @@ def test_portable_install_twice_preserves_config_and_runs_cli(tmp_path):
     assert actual["privateSetting"] == 42
     assert actual["plugins"]["private-plugin"]["enabled"] is True
     for path in ("run_harness.py", "docs/app-workflow-guide.md", "docs/marketing-workflow-guide.md",
-                 "harness/app_workflow.py", "harness/marketing_workflow.py", "tests/test_harness_core.py"):
+                 "harness/app_workflow.py", "harness/marketing_workflow.py", "workflows/app_triad.py",
+                 "workflows/marketing_triad.py", "tests/test_harness_core.py"):
         assert (target / path).is_file(), path
     assert "GEMINI.md" in (target / "AGENTS.md").read_text(encoding="utf-8")
     assert not any((path / path.name).is_dir() for path in (target / "plugins").glob("*/skills/*"))
@@ -235,12 +236,12 @@ def test_install_adopts_legacy_hooks_json_matching_agent_manifest_and_rejects_fo
     legacy_hash = hashlib.sha256(legacy_bytes).hexdigest()
 
     (target / "hooks.json").write_bytes(legacy_bytes)
-    (target / ".agent" / "hooks.json").write_bytes(legacy_bytes)
+    (target / ".agents" / "hooks.json").write_bytes(legacy_bytes)
 
     manifest_path = target / ".harness-hub-managed.json"
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     manifest["files"].pop("hooks.json", None)
-    manifest["files"][".agent/hooks.json"] = legacy_hash
+    manifest["files"][".agents/hooks.json"] = legacy_hash
     manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
 
     res_adopt = install(target, extra_args=["-SkipWatcher"])
@@ -248,7 +249,12 @@ def test_install_adopts_legacy_hooks_json_matching_agent_manifest_and_rejects_fo
 
     updated_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     assert "hooks.json" in updated_manifest["files"]
-    assert (target / "hooks.json").read_bytes() == (REPO / ".agent/hooks.json").read_bytes()
+    hooks_text = (target / "hooks.json").read_text(encoding="utf-8")
+    assert "../scripts/" not in hooks_text
+    assert (target / "scripts").resolve().as_posix() in hooks_text
+    parsed_hooks = json.loads(hooks_text)
+    assert "auto-code-harvester" in parsed_hooks
+    assert not (target / ".agent").exists()
 
     # 2. Genuinely foreign/unowned hooks.json with mismatching hash still fails closed
     target_foreign = tmp_path / "portable_foreign_hooks"

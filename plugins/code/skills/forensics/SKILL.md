@@ -1,6 +1,6 @@
 ---
 name: forensics
-description: "Chẩn đoán chuyên sâu trước khi fix bug bằng Agentic RAG: điều tra Runtime, Trace artifacts và Khảo cổ hồi quy Git đa chặng."
+description: Khảo cổ lỗi ngầm, runtime trace, race condition và hồi quy Git đa chặng bằng Agentic RAG; sau khi tìm gốc bàn giao systematic-debugging sửa lỗi.
 ---
 # Skill: /forensics — Chẩn Đoán Lỗi Chuyên Sâu & Khảo Cổ Hồi Quy
 

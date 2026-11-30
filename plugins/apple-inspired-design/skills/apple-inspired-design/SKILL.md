@@ -1,6 +1,6 @@
 ---
 name: apple-inspired-design
-description: "Thiết kế & kiểm định giao diện chuẩn Apple HIG cho React/Next.js/Tailwind kèm AI critic."
+description: Thiết kế & kiểm định giao diện chuẩn Apple HIG cho React/Next.js/Tailwind kèm AI critic. Audit UI đa phong cách dùng impeccable; kiểm chứng DOM/screenshot dùng verify-ui.
 license: MIT
 ---
 # Apple-Inspired Design v4.0 — Design Quality System
@@ -17,7 +17,7 @@ Use when requested to design/refine web UI, inspect interface quality, compare s
 2. Consult `design-system/design-memory.json` for **approved** decisions; unapproved observations are suggestions only. Validate using `node design-system/memory-cli.mjs validate --memory design-system/design-memory.json`.
 3. Reuse existing project components if adequate; otherwise review `components/README.md`, `components/src/ui.tsx` and optional `assets/tokens.css`.
 4. For executable web apps, perform v3 technical QA first (`qa/README.md`). Unresolved high/critical technical failures block automatic design improvement.
-5. For visual review: collect screenshots/metadata (`npm run qa:design:capture` in `qa/`), follow `references/design-rubric.md`, and grade each criterion only with actual evidence. SubAgent Vision Native (`apple-design-critic`) is the default workflow using native multimodal vision (`view_file`), requiring NO `GEMINI_API_KEY`. External API scoring (`critic-gemini.mjs`) is an optional fallback; see `evaluation/README.md`.
+5. For visual review: collect screenshots/metadata (`npm run qa:design:capture` in `qa/`), follow `references/design-rubric.md`, and grade each criterion only with actual evidence. SubAgent Vision Native (`apple-design-critic`) is the default workflow using native multimodal vision (`read_file`), requiring NO `GEMINI_API_KEY`. External API scoring (`critic-gemini.mjs`) is an optional fallback; see `evaluation/README.md`.
 6. Aggregate structured reviews using `node evaluation/scoring-engine.mjs --input <review.json> --out <directory>`. State coverage, confidence, and technical gate alongside score. **Never** label a provisional score as passed.
 7. Prioritize user-visible issues first. Make a small reviewable change, rerun technical tests and visual evaluation, compare evidence, and disclose outstanding uncertainty.
 

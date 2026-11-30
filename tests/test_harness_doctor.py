@@ -321,13 +321,14 @@ def test_pillar_1_always_on_warn_and_error_thresholds(tmp_path):
 
 
 def test_pillar_1_hooks_valid_antigravity_schema(tmp_path):
-    """Kiểm tra hooks.json và .agents/hooks.json hợp lệ theo chuẩn Antigravity 2.0."""
+    """Kiểm tra hooks.json và .agents/hooks.json hợp lệ theo chuẩn Antigravity 2.0 (CWD + grouped PostToolUse)."""
     scripts_dir = tmp_path / "scripts"
     scripts_dir.mkdir(parents=True, exist_ok=True)
     (scripts_dir / "pre.py").write_text("print('ok')\n", encoding="utf-8")
     (scripts_dir / "stop.py").write_text("print('stop')\n", encoding="utf-8")
+    (scripts_dir / "track.py").write_text("print('track')\n", encoding="utf-8")
 
-    valid_hooks = {
+    root_hooks = {
         "auto-code-harvester": {
             "PreInvocation": [
                 {"type": "command", "command": "python scripts/pre.py", "timeout": 15}
@@ -337,14 +338,89 @@ def test_pillar_1_hooks_valid_antigravity_schema(tmp_path):
             ],
         }
     }
-    (tmp_path / "hooks.json").write_text(json.dumps(valid_hooks), encoding="utf-8")
+    agents_hooks = {
+        "auto-code-harvester": {
+            "PreInvocation": [
+                {"type": "command", "command": "python ../scripts/pre.py", "timeout": 15}
+            ],
+            "PostToolUse": [
+                {
+                    "matcher": "write_file|edit_file",
+                    "hooks": [
+                        {"type": "command", "command": "python ../scripts/track.py", "timeout": 5}
+                    ],
+                }
+            ],
+            "Stop": [
+                {"type": "command", "command": "python ../scripts/stop.py", "timeout": 60}
+            ],
+        }
+    }
+    (tmp_path / "hooks.json").write_text(json.dumps(root_hooks), encoding="utf-8")
     agents_dir = tmp_path / ".agents"
     agents_dir.mkdir(parents=True, exist_ok=True)
-    (agents_dir / "hooks.json").write_text(json.dumps(valid_hooks), encoding="utf-8")
+    (agents_dir / "hooks.json").write_text(json.dumps(agents_hooks), encoding="utf-8")
 
     doctor = HarnessDoctor(repo_root=tmp_path)
     issues = doctor.check_pillar_1_rules()
     assert not any(i.code in {"ERR_HOOK_SCHEMA", "WARN_HOOK_EVENT"} for i in issues)
+
+
+def test_pillar_1_anti_false_green_checks(tmp_path):
+    """Anti-False-Green: flat PostToolUse, wrong .agents CWD path, legacy .agent/, global rules poison/bloat."""
+    scripts_dir = tmp_path / "scripts"
+    scripts_dir.mkdir(parents=True, exist_ok=True)
+    (scripts_dir / "track.py").write_text("print('ok')\n", encoding="utf-8")
+
+    agents_dir = tmp_path / ".agents"
+    agents_dir.mkdir(parents=True, exist_ok=True)
+    bad_hooks = {
+        "gate": {
+            # Flat PostToolUse (invalid schema) + wrong relative path from .agents/ CWD
+            "PostToolUse": [
+                {"type": "command", "command": "python scripts/track.py", "timeout": 5}
+            ],
+            "Stop": [
+                {"type": "command", "command": "python scripts/track.py", "timeout": 5}
+            ],
+        }
+    }
+    (agents_dir / "hooks.json").write_text(json.dumps(bad_hooks), encoding="utf-8")
+    (tmp_path / ".agent").mkdir(parents=True, exist_ok=True)
+
+    # Simulated global config dir with oversized + poisoned learned_code_rules.md
+    global_cfg = tmp_path / "global_cfg"
+    (global_cfg / "rules").mkdir(parents=True, exist_ok=True)
+    (global_cfg / "rules" / "learned_code_rules.md").write_text(
+        "<SYSTEM_MESSAGE> leaked\n" + ("a" * 25_000),
+        encoding="utf-8",
+    )
+
+    doctor = HarnessDoctor(repo_root=tmp_path, global_config_dir=global_cfg)
+    issues = doctor.check_pillar_1_rules()
+    codes = {i.code for i in issues}
+    assert "ERR_HOOK_SCHEMA" in codes
+    assert "ERR_LEGACY_AGENT_DIR" in codes
+    assert "WARN_GLOBAL_RULES_OVERBUDGET" in codes
+    assert "ERR_GLOBAL_RULES_POISONED" in codes
+
+
+def test_pillar_2_bom_detection_and_pillar_5_early_sessions_warn(tmp_path):
+    """Kiểm tra phát hiện UTF-8 BOM trên mcp_config.json và cảnh báo sớm .sessions/ > 400 MB."""
+    mcp_cfg = tmp_path / "plugins" / "demo" / "mcp_config.json"
+    mcp_cfg.parent.mkdir(parents=True, exist_ok=True)
+    mcp_cfg.write_bytes(b"\xef\xbb\xbf{\"mcpServers\": {}}\n")
+
+    sessions_dir = tmp_path / ".sessions"
+    sessions_dir.mkdir(parents=True, exist_ok=True)
+
+    doctor = HarnessDoctor(repo_root=tmp_path)
+    p2_issues = doctor.check_pillar_2_skills()
+    assert any(i.code == "ERR_JSON_BOM" for i in p2_issues)
+
+    doctor.get_directory_size = MagicMock(return_value=420 * 1024 * 1024)
+    p5_issues = doctor.check_pillar_5_hygiene()
+    assert any(i.code == "WARN_STORAGE_SESSIONS" and "400 MB" in i.message for i in p5_issues)
 
 
 def test_pillar_1_hooks_invalid_json_and_schema(tmp_path):

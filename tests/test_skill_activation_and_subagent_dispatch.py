@@ -127,16 +127,16 @@ def _run_pre_invocation_cli(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def test_hooks_json_registers_pre_invocation_auto_skill_router() -> None:
-    """Both .agent/hooks.json and .agents/hooks.json must register auto_skill_router_hook.py under PreInvocation."""
-    for rel_path in (".agent/hooks.json", ".agents/hooks.json"):
-        hooks_path = REPO_ROOT / rel_path
-        assert hooks_path.is_file(), f"Missing {rel_path}"
-        data = json.loads(hooks_path.read_text(encoding="utf-8"))
-        pre_hooks = data.get("auto-code-harvester", {}).get("PreInvocation", [])
-        commands = [h.get("command", "") for h in pre_hooks if isinstance(h, dict)]
-        assert any("scripts/auto_skill_router_hook.py" in cmd for cmd in commands), (
-            f"scripts/auto_skill_router_hook.py not registered in {rel_path}"
-        )
+    """.agents/hooks.json must register auto_skill_router_hook.py under PreInvocation and .agent/ must not exist."""
+    assert not (REPO_ROOT / ".agent").exists()
+    hooks_path = REPO_ROOT / ".agents/hooks.json"
+    assert hooks_path.is_file(), "Missing .agents/hooks.json"
+    data = json.loads(hooks_path.read_text(encoding="utf-8"))
+    pre_hooks = data.get("auto-code-harvester", {}).get("PreInvocation", [])
+    commands = [h.get("command", "") for h in pre_hooks if isinstance(h, dict)]
+    assert any("scripts/auto_skill_router_hook.py" in cmd for cmd in commands), (
+        "scripts/auto_skill_router_hook.py not registered in .agents/hooks.json"
+    )
 
 
 def test_pre_invocation_hook_injects_on_initial_turn_and_skips_subsequent_steps() -> None:
@@ -150,7 +150,8 @@ def test_pre_invocation_hook_injects_on_initial_turn_and_skips_subsequent_steps(
     app_out = _run_pre_invocation_cli(app_payload)
     assert app_out["terminationBehavior"] == ""
     assert len(app_out["injectSteps"]) == 1
-    app_msg = app_out["injectSteps"][0]["ephemeralMessage"]
+    assert "ephemeralMessage" not in app_out["injectSteps"][0]
+    app_msg = app_out["injectSteps"][0]["systemMessage"]["systemMessage"]
     assert ROUTER_MARKER in app_msg
     assert "branch=app" in app_msg
     assert "skill=security-review" in app_msg
@@ -166,7 +167,8 @@ def test_pre_invocation_hook_injects_on_initial_turn_and_skips_subsequent_steps(
     }
     mkt_out = _run_pre_invocation_cli(mkt_payload)
     assert len(mkt_out["injectSteps"]) == 1
-    mkt_msg = mkt_out["injectSteps"][0]["ephemeralMessage"]
+    assert "ephemeralMessage" not in mkt_out["injectSteps"][0]
+    mkt_msg = mkt_out["injectSteps"][0]["systemMessage"]["systemMessage"]
     assert ROUTER_MARKER in mkt_msg
     assert "branch=marketing" in mkt_msg
     assert "skill=boc-phot-storytelling" in mkt_msg
@@ -244,16 +246,16 @@ def test_subagent_dispatch_composes_task_skill_and_enforces_model_tiers() -> Non
     assert "cong-thuc-viet-content-by-noti-v4" in creator_data["skill_selection"]["skills"]
     assert creator_data["skill_selection"]["chars"] > 1000
 
-    # 3. Verify Explicit Model Tiering across all Triad roles (Maker/Critic=pro, QA=flash)
+    # 3. Verify Explicit Model Tiering across all Triad roles (Maker=pro, Critics=inherit, QA=flash)
     all_agents = get_all_agents(str(REPO_ROOT / "agents"))
     assert all_agents["architect"]["model"] == "pro"
-    assert all_agents["design_reviewer"]["model"] == "pro"
+    assert all_agents["design_reviewer"]["model"] == "inherit"
     assert all_agents["builder"]["model"] == "pro"
-    assert all_agents["code_critic"]["model"] == "pro"
+    assert all_agents["code_critic"]["model"] == "inherit"
     assert all_agents["qa_auditor"]["model"] == "flash"
     assert all_agents["web_researcher"]["model"] == "pro"
     assert all_agents["creator"]["model"] == "pro"
-    assert all_agents["compliance_critic"]["model"] == "pro"
+    assert all_agents["compliance_critic"]["model"] == "inherit"
 
 
 # =============================================================================

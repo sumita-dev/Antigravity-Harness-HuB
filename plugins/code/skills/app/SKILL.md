@@ -1,7 +1,7 @@
 ---
 name: app
 dependencies: ["test-driven-development", "karpathy-coder"]
-description: "Gemini native app workflow - Architect, Reviewer, signoff, Builder, QA & local preview."
+description: Quy trình Native App 6 pha đầy đủ (Architect, Design Reviewer, Sếp duyệt Spec, Builder, Code Critic, QA). Sửa nhỏ tối giản dùng karpathy-coder; lập spec chuẩn dùng sdd-spec-kit.
 ---
 # /app — Gemini native app workflow
 
@@ -12,13 +12,15 @@ Gemini trong Antigravity điều phối tác tử native qua công cụ thực t
 Quy trình phát triển ứng dụng native khép kín gồm các pha:
 
 1. **Pha 0 - INTAKE:** Phỏng vấn làm rõ 3 tham số cốt lõi (Tech Stack, Nơi lưu trữ, Top 3-5 MVP Stories) theo `docs/intake-protocol.md`. Cấm tự ý code khi chưa rõ ý Sếp.
-2. **Pha 1 - DESIGN:** Architect lập Spec 5 mục, bắt buộc có tiêu chí dữ liệu mẫu `AC-SEED`.
-3. **Pha 2 - DESIGN_REVIEW:** Reviewer độc lập thẩm định Spec theo rubric chung.
+2. **Pha 1 - DESIGN:** Architect lập Spec 5 mục (Schema 3), bắt buộc có tiêu chí dữ liệu mẫu `AC-SEED`, tiêu chí sức khỏe `AC-HEALTH` và `verification_commands [{id, argv: [...], cwd, ac_ids}]`.
+3. **Pha 2 - DESIGN_REVIEW:** Reviewer độc lập (`TypeName="research"`, `Model="inherit"`) thẩm định Spec theo rubric chung.
 4. **Pha 3 - SIGN_OFF:** Trình đúng Spec SHA256 cho Sếp duyệt.
 5. **Pha 3.5 - UI_CONCEPT (Nếu có UI):** Quản đốc sinh 2–4 ảnh concept bằng `invoke_subagent(TypeName="image-generator", ...)`, Sếp chốt concept qua `ask_question`, lưu visual guideline cho Builder (bypass với non-UI/CLI).
-6. **Pha 4 - IMPLEMENTATION:** Builder viết code theo TDD & Karpathy, bám sát visual concept đã duyệt, bắt buộc tạo seed data (mockData.json/seed script), cấm app trắng trơn.
-7. **Pha 5 - AUDIT & E2E & UAT:** QA Auditor kiểm thử AC, E2E Playwright, giám sát dev server qua `scripts/run_dev_logger.py` (port check & HTTP health check), xuất bảng UAT `docs/human-test-sheet-template.md`.
-8. **Pha 6 - PACKAGING:** Tự động sinh launcher 1-click `start-app.bat` và `HDSD-NHANH.md` qua `scripts/generate_launcher.py`.
+6. **Pha 4 - IMPLEMENTATION:** Builder (`Workspace="share"`) viết code theo TDD & Karpathy, bám sát visual concept đã duyệt, bắt buộc tạo seed data (mockData.json/seed script) và endpoint `/health` (`AC-HEALTH`), cấm app trắng trơn.
+7. **Pha 4.5 - CODE_CRITIC:** `Code Critic` độc lập (`TypeName="research"`, `Model="inherit"`) soi Spec GAP, boundary logic, dirty mocks và hợp đồng API trước khi bàn giao QA (không sửa mã nguồn).
+8. **Pha 5 - AUDIT & E2E & UAT:** QA Auditor (`Model="flash"`) thực thi `--workflow execute` sinh biên lai Schema 3 `{id, receipt_id}`, kiểm thử toàn bộ AC (bao gồm `AC-SEED`, `AC-HEALTH`), E2E Playwright, giám sát dev server qua `scripts/run_dev_logger.py` (port check & HTTP health check), xuất bảng UAT `docs/human-test-sheet-template.md`.
+9. **Pha 5.5 - SECURITY_AUDIT:** Rà soát bảo mật độc lập (`scripts/run_security_audit.py`, Zero hardcoded secrets, Zero critical vulnerabilities, OWASP & IPC/auth checks) song hành cùng `AC-HEALTH`.
+10. **Pha 6 - PACKAGING:** Tự động sinh launcher 1-click `start-app.bat` và `HDSD-NHANH.md` qua `scripts/generate_launcher.py`.
 
 ## Bootstrap và routing
 
@@ -68,23 +70,36 @@ Kích hoạt tự động sau Pha 3 (SIGN_OFF) khi Sếp đã duyệt Spec, áp 
 
 Gọi Builder theo `agents/app/builder.md`, TDD/Karpathy và branch/worktree thực tế; không vượt Spec. **Nếu ứng dụng có UI, Builder bắt buộc phải đối soát mã nguồn frontend (layout, màu sắc, typography, components) bám sát đúng concept ảnh đã được Sếp phê duyệt trong Pha UI_CONCEPT.** **Bắt buộc phải tạo file seed data (mockData.json, seed.json hoặc seed script tương ứng)** đáp ứng tiêu chí AC-SEED, cấm bàn giao app trắng trơn không có dữ liệu.
 
-Chạy test/build thật; Spec verification_commands có ID/command/root-relative cwd/ac_ids, QA command cwd absolute trong project. Nộp implementation report TEXT; snapshot includes staged/unstaged/untracked source/test/config, không chỉ HEAD. Mặc định chỉ loại exact root runtime/dependency/cache theo store; build/dist/.next và generated outputs khác chỉ loại khi signed snapshot_exclusions kê khai. Không blanket loại suffix .log hoặc nested source collisions.
+Chạy test/build thật; Spec Schema 3 dùng `verification_commands [{id, argv: [...], cwd, ac_ids}]` với `cwd` root-relative; QA thực thi `--workflow execute` để sinh biên lai `{id, receipt_id}`. Nộp implementation report TEXT; snapshot includes staged/unstaged/untracked source/test/config, không chỉ HEAD. Mặc định chỉ loại exact root runtime/dependency/cache theo store; build/dist/.next và generated outputs khác chỉ loại khi signed snapshot_exclusions kê khai. Không blanket loại suffix .log hoặc nested source collisions.
 
 Với UI chạy local preview theo Spec, giữ process và bàn giao URL/lệnh/session. Không deploy. Source đổi khi đang AUDIT: QA nộp REJECT gắn hashes checkpoint và report lý do, quay Builder rồi nộp implementation mới; counter tăng. Đổi kiến trúc dùng `--workflow revise` với reason để quay DESIGN, Reviewer và Sếp duyệt lại.
 
+## Pha 4.5: CODE_CRITIC (Phản Biện Mã Nguồn Độc Lập)
+
+Gọi `Code Critic` độc lập với `TypeName="research"` (read-only sandbox) và `Model="inherit"` theo `agents/app/code_critic.md`:
+- Đối soát mã nguồn Builder với Spec SHA256 đã duyệt, phát hiện Spec GAP, lỗi logic biên (boundary/race/error handling), dirty mocks và vi phạm phạm vi.
+- Nộp kết quả qua `--workflow code-review` gắn đúng `spec_sha256` và `manifest_sha256`; trả findings trực tiếp qua `[Message]` (không sửa source/tests).
+- Nếu `VERDICT: REJECT`, quay lại Builder sửa và nộp lại cho `Code Critic` (tối đa 2 vòng trước khi `ESCALATED`).
+
 ## Pha 5: AUDIT, E2E & UAT
 
-Gọi QA context độc lập theo `agents/app/qa_auditor.md` và `rubrics/code_quality_rubric.md`; actor khác Builder. QA tự rerun test, đối soát diff/manifest/spec và kiểm local preview từng AC (bao gồm kiểm chứng AC-SEED). Browser evidence là kết quả kiểm thực tế, không phải cờ auto-verified.
+Gọi QA context độc lập (`Model="flash"`) theo `agents/app/qa_auditor.md` và `rubrics/code_quality_rubric.md`; actor khác Builder. QA chạy `--workflow execute` để tạo execution receipt Schema 3 (`{id, receipt_id}`), đối soát diff/manifest/spec và kiểm local preview từng AC (bao gồm kiểm chứng `AC-SEED` và `AC-HEALTH`). Browser evidence là kết quả kiểm thực tế, không phải cờ auto-verified.
 
-Nộp audit verdict/spec hash/manifest hash/report TEXT/commands/preview checks đúng mỗi AC ID một lần. Mọi applicable AC kể cả non-UI cần PASS evidence; N/A chỉ khi signed applicable false có na_reason. Evidence/log paths absolute trong project/brain artifacts/signed evidence_root, cấm traversal/symlink/junction. UI có local URL/browser evidence. CLI validate hash không xác thực browser/log execution. Test exit 0 không thay toàn bộ AC.
+Nộp audit verdict/spec hash/manifest hash/report TEXT/commands (`[{id, receipt_id}]`)/preview checks đúng mỗi AC ID một lần. Mọi applicable AC kể cả non-UI (`AC-SEED`, `AC-HEALTH`) cần PASS evidence; N/A chỉ khi signed applicable false có na_reason. Evidence/log paths absolute trong project/brain artifacts/signed evidence_root, cấm traversal/symlink/junction. UI có local URL/browser evidence. CLI validate hash không xác thực browser/log execution. Test exit 0 không thay toàn bộ AC.
 
-PARTIAL_APPROVE yêu cầu >=1 applicable UI AC NOT_VERIFIED, mọi non-UI PASS và command/log hợp lệ; giữ AUDIT_PENDING_BROWSER. Request/promotion chỉ từ valid partial audit, kiểm cùng local URL, đúng pending UI IDs và old source/log/evidence hashes. Không tự biến NOT_VERIFIED thành PASS. Xem payload/migrate-legacy/schema 2 trong `docs/app-workflow-guide.md`.
+PARTIAL_APPROVE yêu cầu >=1 applicable UI AC NOT_VERIFIED, mọi non-UI PASS và `{id, receipt_id}` hợp lệ; giữ AUDIT_PENDING_BROWSER. Request/promotion chỉ từ valid partial audit, kiểm cùng local URL, đúng pending UI IDs và old source/log/evidence hashes. Không tự biến NOT_VERIFIED thành PASS. Xem payload/migrate-legacy/schema 3 trong `docs/app-workflow-guide.md`.
 
 Với ứng dụng UI, sau khi vượt qua Unit/Integration test:
 1. Gọi `E2E_Engineer` theo `agents/app/e2e_engineer.md`: kịch bản Playwright POM, kiểm thử responsive Desktop (1280x720) và Mobile (390x844), chạy headless/headed, chụp screenshots và traces.
-2. Gọi `E2E_Critic` theo `agents/app/e2e_critic.md`: đối soát 100% AC, phát hiện flaky tests, kiểm tra console log.
+2. Gọi `E2E_Critic` (`TypeName="research"`, `Model="inherit"`) theo `agents/app/e2e_critic.md`: đối soát 100% AC, phát hiện flaky tests, kiểm tra console log.
 3. Khi khởi động dev server, sử dụng `scripts/run_dev_logger.py` để tự động kiểm tra cổng (Pre-flight port check), thăm dò HTTP health check (`wait_for_http_ok`), và bắt lỗi runtime vào `runtime-crash.log`.
 4. Xuất bảng nghiệm thu thực tế theo `docs/human-test-sheet-template.md` để Sếp trực tiếp trải nghiệm UAT.
+
+## Pha 5.5: SECURITY_AUDIT & AC-HEALTH
+
+Trước khi chuyển sang Pha 6 (PACKAGING), bắt buộc hoàn tất kiểm định an toàn và sức khỏe dịch vụ:
+1. Chạy `scripts/run_security_audit.py` xác nhận Zero hardcoded secrets và Zero critical/high vulnerabilities (kết hợp skill `security-review` khi app có auth/API/database/IPC).
+2. Xác minh tiêu chí `AC-HEALTH`: endpoint `/health` (hoặc lệnh kiểm tra sức khỏe cho CLI/worker) trả về trạng thái sống thực tế (`HTTP 200` / `exit code 0`) kèm bằng chứng log.
 
 ## Pha 6: PACKAGING (1-Click Launcher & Handoff)
 

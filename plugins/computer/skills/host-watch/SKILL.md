@@ -1,6 +1,6 @@
 ---
 name: host-watch
-description: Giám sát Disk I/O 3 tầng, điều phối concurrency slot theo pool và bảo vệ SSD/RAM trên Windows & POSIX qua Host Watch và scripts/host_gate.py. Kích hoạt khi cần xử lý nghẽn disk, quá tải I/O, bọc lệnh build/test/install/worktree, cài PATH shims hoặc tỉa cache Go/pytest có giới hạn.
+description: Giám sát Disk I/O 3 tầng, điều phối concurrency slot và bọc lệnh build/test/install/worktree qua scripts/host_gate.py để chống nghẽn SSD/RAM trên Windows & POSIX.
 ---
 
 # Host Watch & Disk I/O Protection

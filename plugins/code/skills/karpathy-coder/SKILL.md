@@ -1,6 +1,6 @@
 ---
 name: karpathy-coder
-description: "4 nguyên lý Karpathy - Think Before Coding, Simplicity First, Surgical Changes."
+description: 4 nguyên lý Karpathy (Think Before Coding, Simplicity First, Surgical Changes) khi sửa code trực tiếp. Không dùng cho quy trình xây app 6 pha (dùng app).
 ---
 # Kỹ năng: Karpathy Coder
 

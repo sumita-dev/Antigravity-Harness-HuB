@@ -1,9 +1,6 @@
 ---
 name: us-finance-script-auditor
-description: >-
-  Kiểm định tính xác thực, toán học bảng lương Mỹ (US Payroll), thuế IRS/FICA,
-  phúc lợi KFF và quy chuẩn thương hiệu cho kênh YouTube Broke and Building.
-  Bắt buộc kích hoạt trước khi phê duyệt bất kỳ kịch bản tài chính nào.
+description: Kiểm định toán học US Payroll, thuế IRS/FICA, phúc lợi KFF và chuẩn thương hiệu cho kịch bản tài chính YouTube Broke and Building trước khi phê duyệt.
 ---
 
 # US Finance Script Auditor & Compliance Gatekeeper

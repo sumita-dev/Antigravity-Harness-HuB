@@ -2,9 +2,9 @@
 """Antigravity 2.0 Lifecycle 'PreInvocation' Hook — Automatic Skill Routing & SubAgent Triad Injection.
 
 Reads the Antigravity `PreInvocation` hook JSON payload from `stdin` (or CLI `--prompt`),
-routes `lastUserInput` via `SkillRouter` and `SkillLoader`, and injects an ephemeral
-routing directive on the first invocation of a user turn (`invocationNum in (None, 0, 1)`):
-- Output contract: `{"injectSteps": [{"ephemeralMessage": "..."}], "terminationBehavior": ""}`
+routes `lastUserInput` via `SkillRouter` and `SkillLoader`, and injects a routing directive
+on the first invocation of a user turn (`invocationNum in (None, 0, 1)`):
+- Output contract: `{"injectSteps": [{"systemMessage": {"systemMessage": "..."}}], "terminationBehavior": ""}`
 - Subsequent invocations in the same turn (`invocationNum > 1`): `{"injectSteps": [], "terminationBehavior": ""}`
 - Failsafe: always exits with code 0 and valid JSON output.
 """
@@ -15,6 +15,7 @@ import argparse
 import json
 import os
 from pathlib import Path
+import re
 import sys
 from typing import Any
 
@@ -41,6 +42,34 @@ DEFAULT_MAKER_MODEL = "inherit"
 DEFAULT_CRITIC_MODEL = "inherit"
 DEFAULT_QA_MODEL = "flash"
 
+READONLY_STRICT_RE = re.compile(
+    r"(?:không\s+sửa\s+code|khong\s+sua\s+code|chỉ\s+đọc|chi\s+doc|chỉ\s+xem|chỉ\s+phân\s+tích|"
+    r"review\s+only|read[\s-]*only|do\s+not\s+(?:edit|modify|mutate))",
+    re.IGNORECASE,
+)
+READONLY_INTENT_RE = re.compile(
+    r"(?:\baudit\b|kiểm\s+toán|kiem\s+toan|giải\s+thích|giai\s+thich|xem\s+lại|xem\s+lai|"
+    r"\bexplain\b|\bwhy\s+(?:does|is|did|was)\b|tại\s+sao)",
+    re.IGNORECASE,
+)
+MUTATION_INTENT_RE = re.compile(
+    r"(?:\bsửa\b|\bviết\b|\btạo\b|\btriển\s+khai\b|\bxây\s+dựng\b|\bthêm\b|\bxóa\b|"
+    r"\bimplement\b|\bbuild\b|\bfix\b|\brefactor\b|\bcreate\b|\bwrite\b|\bupdate\b|\bpatch\b)",
+    re.IGNORECASE,
+)
+
+
+def _is_readonly_or_audit_prompt(user_input: str) -> bool:
+    """Detect read-only / audit / explanation prompts that must not force a build Triad."""
+    text = (user_input or "").strip()
+    if not text:
+        return False
+    if READONLY_STRICT_RE.search(text):
+        return True
+    if READONLY_INTENT_RE.search(text) and not MUTATION_INTENT_RE.search(text):
+        return True
+    return False
+
 
 def resolve_triad_spec(
     branch: str,
@@ -50,10 +79,7 @@ def resolve_triad_spec(
     critic_model: str = DEFAULT_CRITIC_MODEL,
     qa_model: str = DEFAULT_QA_MODEL,
 ) -> str:
-    """Return the mandatory SubAgent Triad & Model Tiering specification for the routed branch.
-
-    Accommodates flexible model selection (e.g. inherit, pro, custom) instead of hardcoding (pro) blindly.
-    """
+    """Return the mandatory SubAgent Triad & Model Tiering specification for the routed branch."""
     maker = (maker_model or os.environ.get("ANTIGRAVITY_MAKER_MODEL") or DEFAULT_MAKER_MODEL).strip()
     if branch == "marketing":
         return f"Web Researcher ({maker}) -> Creator ({maker}) -> Compliance Critic ({critic_model})"
@@ -94,7 +120,12 @@ def route_user_prompt(
 
 def _workspace_has_triad_rules(payload: dict[str, Any]) -> bool | None:
     """Return True if workspace GEMINI.md defines Triad rules, False if missing, None if no workspace provided."""
-    raw_ws = payload.get("workspaceRoot") or payload.get("workspace") or payload.get("cwd")
+    raw_ws: Any = None
+    ws_paths = payload.get("workspacePaths")
+    if isinstance(ws_paths, list) and ws_paths and ws_paths[0]:
+        raw_ws = ws_paths[0]
+    if not raw_ws:
+        raw_ws = payload.get("cwd") or payload.get("workspaceRoot") or payload.get("workspace")
     if not raw_ws:
         return None
     ws_path = Path(str(raw_ws))
@@ -128,7 +159,11 @@ def evaluate_pre_invocation_payload(
             inv_num = int(raw_inv)
         except (TypeError, ValueError):
             inv_num = 1
-        if inv_num > 1:
+        # Antigravity 2.0 real PreInvocation payloads include `initialNumSteps` and use 0-based `invocationNum`
+        # (0 on the first model call of the turn, >= 1 on subsequent calls after tool results).
+        # Legacy synthetic/CLI payloads without `initialNumSteps` use 1-based `invocationNum`.
+        is_zero_based = "initialNumSteps" in payload
+        if (is_zero_based and inv_num >= 1) or (not is_zero_based and inv_num > 1):
             return empty_response
 
     user_input = str(payload.get("lastUserInput") or "").strip()
@@ -139,6 +174,7 @@ def evaluate_pre_invocation_payload(
         maker_model
         or payload.get("makerModel")
         or payload.get("maker_model")
+        or payload.get("modelName")
         or payload.get("model")
     )
     route_info = route_user_prompt(
@@ -150,15 +186,29 @@ def evaluate_pre_invocation_payload(
     branch = route_info["branch"]
     skill = route_info["skill"] or "none"
     skill_path = route_info["skill_path"] or "none"
-    triad = route_info["triad"]
+    is_readonly = _is_readonly_or_audit_prompt(user_input)
 
-    if route_info["skill"] and route_info["skill_path"]:
-        directive = (
-            f"Activated skill '{skill}' ({skill_path}). "
-            f"Read SKILL.md or delegate via Dynamic Triad [{triad}]."
-        )
+    if is_readonly:
+        triad = "Read-Only / L1 Analysis"
+        if route_info["skill"] and route_info["skill_path"]:
+            directive = (
+                f"Read-only/audit mode (L1) with skill '{skill}' ({skill_path}). "
+                "Inspect and report with empirical evidence; do NOT mutate source files or force a build Triad."
+            )
+        else:
+            directive = (
+                "Read-only/audit mode (L1). Inspect and answer with empirical evidence; "
+                "do NOT mutate source files or force a build Triad."
+            )
     else:
-        directive = f"No specific skill keyword matched; follow branch '{branch}' Dynamic Triad [{triad}]."
+        triad = route_info["triad"]
+        if route_info["skill"] and route_info["skill_path"]:
+            directive = (
+                f"Activated skill '{skill}' ({skill_path}). "
+                f"Read SKILL.md or delegate via Dynamic Triad [{triad}]."
+            )
+        else:
+            directive = f"No specific skill keyword matched; follow branch '{branch}' Dynamic Triad [{triad}]."
 
     ws_has_triad = _workspace_has_triad_rules(payload)
     extra_guard = ""
@@ -187,7 +237,6 @@ def evaluate_pre_invocation_payload(
         "injectSteps": [
             {
                 "systemMessage": {"systemMessage": directive_msg},
-                "ephemeralMessage": directive_msg,
             }
         ],
         "terminationBehavior": "",

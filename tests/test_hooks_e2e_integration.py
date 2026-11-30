@@ -427,7 +427,7 @@ def test_tc_int_05_stop_3_catches_triad_violation(tmp_path: Path):
     decision, results = _run_pipeline(payload)
     assert decision["decision"] == "continue"
     assert TRIAD_GUARD_MARKER in decision["reason"]
-    assert "Quy tắc 1.6" in decision["reason"]
+    assert "Quy tắc 1.5" in decision["reason"]
     assert len(results) == 4
     assert results[1] == {"decision": "allow"}
     assert results[3]["decision"] == "continue"
@@ -476,7 +476,7 @@ def test_tc_int_06_stop_3_catches_incomplete_triad(tmp_path: Path):
         "workspacePaths": [str(REPO_ROOT)],
     }
     decision, results = _run_pipeline(payload)
-    assert decision["decision"] in ("continue", "block")
+    assert decision["decision"] == "continue"
     assert TRIAD_GUARD_MARKER in decision["reason"]
     assert "Code Critic" in decision["reason"] or "QA Auditor" in decision["reason"]
 
@@ -525,7 +525,7 @@ def test_tc_int_07_stop_3_catches_missing_kill_all(tmp_path: Path):
         "workspacePaths": [str(REPO_ROOT)],
     }
     decision, results = _run_pipeline(payload)
-    assert decision["decision"] in ("continue", "block")
+    assert decision["decision"] == "continue"
     assert "kill_all" in decision["reason"] or "1.17" in decision["reason"]
 
 

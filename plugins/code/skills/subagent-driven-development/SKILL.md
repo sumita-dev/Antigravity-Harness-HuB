@@ -1,6 +1,6 @@
 ---
 name: subagent-driven-development
-description: Thực thi kế hoạch bằng cách chia nhỏ thành các task độc lập, mỗi task một subagent kèm review và Progress Ledger.
+description: Chia kế hoạch đã chốt thành task độc lập giao từng subagent kèm review và Progress Ledger. Lập đặc tả trước khi chia task dùng sdd-spec-kit.
 ---
 
 # Phát Triển Theo Tác Tử Con (Subagent-Driven Development - SDD)

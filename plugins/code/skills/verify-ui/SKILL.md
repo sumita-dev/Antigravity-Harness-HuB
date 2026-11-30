@@ -1,6 +1,6 @@
 ---
 name: verify-ui
-description: "Kiểm chứng giao diện thực tế (Visual Proof, DOM, Screenshot, Chrome DevTools MCP) - Không đo telemetry/CWV chuyên sâu (thuộc webperf)."
+description: Kiểm chứng giao diện thực tế (Visual Proof, DOM, Screenshot, Chrome DevTools MCP). Không dùng để thiết kế lại UI hay đo CWV sâu (dùng webperf).
 triggers:
   - after_ui_changes
   - before_commit_ui

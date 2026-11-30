@@ -4,6 +4,16 @@ from pathlib import Path
 
 sys.stdout.reconfigure(encoding="utf-8")
 
+IGNORED_MD_SEGMENTS = frozenset({"brain", ".brain", "scratch", "wiki", "memory"})
+
+
+def _is_ignored_md_path(fpath: str) -> bool:
+    norm = fpath.replace("\\", "/").lower()
+    if norm.endswith("skill.md"):
+        return True
+    parts = [p for p in norm.split("/") if p]
+    return any(part in IGNORED_MD_SEGMENTS for part in parts)
+
 
 def get_state_path(payload: dict) -> Path:
     art_dir = payload.get("artifactDirectoryPath") or ""
@@ -20,7 +30,7 @@ def get_state_path(payload: dict) -> Path:
 def load_state(path: Path) -> dict:
     if path.exists():
         try:
-            return json.loads(path.read_text(encoding="utf-8"))
+            return json.loads(path.read_text(encoding="utf-8-sig"))
         except Exception:
             pass
     return {
@@ -58,7 +68,7 @@ def main():
             if low.endswith((".py", ".json")):
                 if fpath not in state["dirty_code_files"]:
                     state["dirty_code_files"].append(fpath)
-            elif low.endswith(".md") and not low.endswith("skill.md"):
+            elif low.endswith(".md") and not _is_ignored_md_path(fpath):
                 if fpath not in state["dirty_md_files"]:
                     state["dirty_md_files"].append(fpath)
 

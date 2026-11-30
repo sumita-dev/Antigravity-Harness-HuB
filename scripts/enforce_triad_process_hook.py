@@ -4,16 +4,16 @@
 """Antigravity 2.0 Lifecycle 'Stop' Hook — Dynamic Triad & SubAgent Process Gate.
 
 Enforces Chief Orchestrator coordination invariants at Stop time using pure Python stdlib:
-1. Check 1 (Mandatory SubAgent Delegation — Rule 1.6 / VULN-01A):
+1. Check 1 (Mandatory SubAgent Delegation — Rule 1.5 / VULN-01A):
    Blocks Root Orchestrator direct mutations on non-exempt repository/project files
    when zero `invoke_subagent` calls were made in the current turn.
    Exempts SubAgent sessions (`Builder`, `Creator`, `QA`), artifact directories (`brain/`),
    Obsidian Second Brain (`Obsidian/`, `wiki/`, `memory/`), and `.brain/`.
-2. Reactive Wakeup & Human Gate Preservation (Rules 1.5, 1.10, 1.16):
+2. Reactive Wakeup & Human Gate Preservation (Rules 1.4, 1.8):
    Immediately returns `{"decision": "allow"}` when `fullyIdle is False`, when any
    `invoke_subagent` call is awaiting Reactive Wakeup, or when the latest planner step
    calls `ask_question`.
-3. Check 2 (Dynamic Triad Completeness & SubAgent Lifecycle Closure — Rules 1.1, 1.17 / VULN-01B):
+3. Check 2 (Dynamic Triad Completeness & SubAgent Lifecycle Closure — Rules 1.1, 1.14 / VULN-01B):
    - App Maker (`Builder`/`Maker`/`Coder`/`Implementer`) requires `Code Critic` + `QA Auditor`
      (or `QA Auditor` on explicit Tier-2 / Fast-Track / Hotfix turns).
    - Marketing Creator (`Creator`/`Scriptwriter`/`Copywriter`/`Writer`) requires
@@ -54,6 +54,8 @@ OTHER_HOOK_MARKERS = (
     GUARD_MARKER,
     "[ANTI-HALLUCINATION-GUARD]",
     "[PRE-HANDOFF-GATE]",
+    "[AUTO-SKILL-ROUTER]",
+    "[UNIVERSAL HARD GATE BLOCKED",
     "[AUTONOMOUS SKILL & TRIAD ROUTER]",
     "[ESCALATED_HARD_STOP]",
 )
@@ -90,6 +92,8 @@ SUBAGENT_HEADER_MARKERS = (
     "SYSTEM INVARIANTS & ROLE SPECIFICATION",
     "You are the **",
     "<subagent_reminder>",
+    "Role: App Builder (Maker).",
+    "Role: Content Creator (Maker).",
 )
 
 REPORT_PATH_KV_RE = re.compile(
@@ -704,6 +708,9 @@ def evaluate_transcript(
     if execution_num >= max_retries + 1:
         return {"decision": "allow"}
 
+    if eff_payload.get("continuationActive") is True and execution_num >= max_retries:
+        return {"decision": "allow"}
+
     steps = parse_transcript(transcript_path)
     if not steps:
         return {"decision": "allow"}
@@ -724,6 +731,7 @@ def evaluate_transcript(
     last_planner_step: dict[str, Any] | None = None
     non_exempt_mutations: list[str] = []
     subagent_invocations: list[tuple[int, dict[str, Any]]] = []
+    has_triad_workflow_call = False
     run_cmd_steps: list[int] = []
     schedule_steps: list[int] = []
     read_file_calls: dict[str, list[tuple[int | None, int | None]]] = {}
@@ -838,6 +846,20 @@ def evaluate_transcript(
                             handoff_violations_by_role[rk] = (
                                 f"Prompt của {role_label} chưa tham chiếu report_path từ bước trước ({Path(candidate_report_paths[-1]).name})"
                             )
+            elif tc_name == "run_workflow":
+                wf_script_path = _clean_arg_val(
+                    tc_args.get("ScriptPath") or tc_args.get("script_path") or ""
+                ).replace("\\", "/").lower()
+                wf_script_body = _clean_arg_val(
+                    tc_args.get("Script") or tc_args.get("script") or ""
+                ).lower()
+                if (
+                    "workflows/app_triad.py" in wf_script_path
+                    or "workflows/marketing_triad.py" in wf_script_path
+                    or "run_app_triad" in wf_script_body
+                    or "run_marketing_triad" in wf_script_body
+                ):
+                    has_triad_workflow_call = True
             elif tc_name == "manage_subagents":
                 action_val = _clean_arg_val(tc_args.get("Action") or tc_args.get("action"))
                 if action_val.lower() == "kill_all":
@@ -884,40 +906,43 @@ def evaluate_transcript(
     if has_escalated_hard_stop:
         return {"decision": "allow"}
 
-    if execution_num > max_retries or retry_count >= max_retries:
-        return {
-            "decision": "continue",
-            "reason": (
-                f"[ESCALATED_HARD_STOP] Cầu dao ngắt mạch Dynamic Triad đã kích hoạt sau {max_retries} lần cảnh báo. "
-                "Khóa toàn bộ quyền tự trị. Yêu cầu Quản đốc xuất trình báo cáo vi phạm trực tiếp cho Sếp."
-            ),
-            "system_instruction": (
-                f"[ESCALATED_HARD_STOP] Cầu dao ngắt mạch Dynamic Triad đã kích hoạt sau {max_retries} lần cảnh báo. "
-                "Khóa toàn bộ quyền tự trị. Yêu cầu Quản đốc xuất trình báo cáo vi phạm trực tiếp cho Sếp."
-            ),
-        }
+    def _finalize_violation(violation: dict[str, str]) -> dict[str, str]:
+        """Apply circuit breaker / continuationActive guard ONLY when a real violation exists."""
+        if eff_payload.get("continuationActive") is True and (
+            execution_num >= max_retries or retry_count >= max_retries
+        ):
+            return {"decision": "allow"}
+        if execution_num > max_retries or retry_count >= max_retries:
+            return {
+                "decision": "continue",
+                "reason": (
+                    f"[ESCALATED_HARD_STOP] Cầu dao ngắt mạch Dynamic Triad đã kích hoạt sau {max_retries} lần cảnh báo. "
+                    "Khóa toàn bộ quyền tự trị. Yêu cầu Quản đốc xuất trình báo cáo vi phạm trực tiếp cho Sếp."
+                ),
+            }
+        return violation
 
-    # Check 1 (VULN-01A): Direct code/project file mutation by Root Orchestrator with 0 subagents
-    if non_exempt_mutations and len(subagent_invocations) == 0:
+    # Check 1 (VULN-01A): Direct code/project file mutation by Root Orchestrator with 0 subagents/workflows
+    if non_exempt_mutations and len(subagent_invocations) == 0 and not has_triad_workflow_call:
         sample = ", ".join(Path(p).name if p != "<unscoped_patch>" else p for p in non_exempt_mutations[:3])
-        return {
+        return _finalize_violation({
             "decision": "continue",
             "reason": (
-                f"{GUARD_MARKER} Vi phạm Quy tắc 1.6 (Mandatory SubAgent Delegation): "
+                f"{GUARD_MARKER} Vi phạm Quy tắc 1.5 (Mandatory SubAgent Delegation): "
                 f"Quản đốc đã trực tiếp chỉnh sửa tệp dự án ({sample}) mà không phân quyền "
                 "qua `invoke_subagent`. Yêu cầu thực thi đúng chu trình Dynamic Triad "
                 "(Maker -> Critic -> QA Auditor) và dọn dẹp bằng `manage_subagents(Action='kill_all')`."
             ),
-        }
+        })
 
-    # Reactive Wakeup Gate (Rule 1.10)
+    # Reactive Wakeup Gate (Rule 1.8) & run_workflow auto-closure (Rule 1.14)
     if len(subagent_invocations) == 0:
         return {"decision": "allow"}
 
     if any(_is_invocation_awaiting_wakeup(turn_steps, inv_idx) for inv_idx, _ in subagent_invocations):
         return {"decision": "allow"}
 
-    # Check 2 (VULN-01B): Completed SubAgent Triad completeness & Rule 17 kill_all closure
+    # Check 2 (VULN-01B): Completed SubAgent Triad completeness & Rule 1.14 kill_all closure
     classified = [classify_subagent_role(tc_args) for _, tc_args in subagent_invocations]
     has_app_maker = any(c["is_app_maker"] and not c["is_e2e_engineer"] for c in classified)
     has_e2e_engineer = any(c["is_e2e_engineer"] for c in classified)
@@ -959,7 +984,7 @@ def evaluate_transcript(
         kill_all_missing = False
 
     # Check 2b (BUG-08): Chronological ordering (post-QA/Critic Maker mutations),
-    # Rule 1.11 (Explicit Model Tiering), and Rule 1.10 (schedule timer alongside SubAgent)
+    # Rule 1.9 (Explicit Model Tiering), and Rule 1.8 (schedule timer alongside SubAgent)
     unreviewed_maker_violations: list[str] = []
     last_app_maker_pos = max((i for i, c in enumerate(classified) if c["is_app_maker"] and not c["is_e2e_engineer"]), default=-1)
     last_e2e_eng_pos = max((i for i, c in enumerate(classified) if c["is_e2e_engineer"]), default=-1)
@@ -982,7 +1007,7 @@ def evaluate_transcript(
     if last_mkt_creator_pos >= 0 and not missing_roles:
         if last_compliance_critic_pos < last_mkt_creator_pos:
             unreviewed_maker_violations.append(
-                "Vi phạm thứ tự Dynamic Marketing Triad (Rule 3): Lần gọi Creator cuối cùng diễn ra SAU Compliance Critic và chưa được thẩm định lại"
+                "Vi phạm thứ tự Dynamic Marketing Triad (Mục 2): Lần gọi Creator cuối cùng diễn ra SAU Compliance Critic và chưa được thẩm định lại"
             )
 
     model_tier_violations_by_role: dict[str, str] = {}
@@ -1024,7 +1049,7 @@ def evaluate_transcript(
             if model_val == "inherit":
                 role_label = c["role"] or "QA Auditor"
                 model_tier_violations_by_role[rk] = (
-                    f"Vi phạm Quy tắc 1.11 (Explicit Model Tiering): Cấm dùng Model='inherit' cho {role_label}"
+                    f"Vi phạm Quy tắc 1.9 (Explicit Model Tiering): Cấm dùng Model='inherit' cho {role_label}"
                 )
             else:
                 model_tier_violations_by_role.pop(rk, None)
@@ -1032,7 +1057,7 @@ def evaluate_transcript(
             if model_val in ("flash", "flash_lite"):
                 role_label = c["role"] or "Critic"
                 model_tier_violations_by_role[rk] = (
-                    f"Vi phạm Quy tắc 1.11 (Explicit Model Tiering): Cấm dùng Model='{model_val}' cho {role_label} (phải dùng Model='inherit')"
+                    f"Vi phạm Quy tắc 1.9 (Explicit Model Tiering): Cấm dùng Model='{model_val}' cho {role_label} (phải dùng Model='inherit')"
                 )
             else:
                 model_tier_violations_by_role.pop(rk, None)
@@ -1049,14 +1074,14 @@ def evaluate_transcript(
                     continue
                 else:
                     schedule_violations.append(
-                        "Vi phạm Quy tắc 1.10 (Zero-Polling): Cấm gọi `schedule` timer khi không có tiến trình chạy ngầm qua `run_command`"
+                        "Vi phạm Quy tắc 1.8 (Zero-Polling): Cấm gọi `schedule` timer khi không có tiến trình chạy ngầm qua `run_command`"
                     )
                     break
             else:
                 has_recent_run_cmd = any(rc_idx in (sched_idx, sched_idx - 1) for rc_idx in run_cmd_steps)
                 if not has_recent_run_cmd:
                     schedule_violations.append(
-                        "Vi phạm Quy tắc 1.10 (Zero-Polling): Cấm gọi `schedule` timer khi kích hoạt `invoke_subagent`"
+                        "Vi phạm Quy tắc 1.8 (Zero-Polling): Cấm gọi `schedule` timer khi kích hoạt `invoke_subagent`"
                     )
                     break
 
@@ -1068,15 +1093,15 @@ def evaluate_transcript(
             )
         if kill_all_missing:
             block_issues.append(
-                "Chưa gọi `manage_subagents(Action='kill_all')` sau khi SubAgent hoàn tất (Quy tắc 1.17)"
+                "Chưa gọi `manage_subagents(Action='kill_all')` sau khi SubAgent hoàn tất (Quy tắc 1.14)"
             )
-        return {
-            "decision": "block",
+        return _finalize_violation({
+            "decision": "continue",
             "reason": (
                 f"{GUARD_MARKER} Phát hiện vi phạm nghiêm trọng quy trình Dynamic Triad: "
                 f"{'; '.join(block_issues)}."
             ),
-        }
+        })
 
     if missing_roles or kill_all_missing:
         issues: list[str] = []
@@ -1086,15 +1111,15 @@ def evaluate_transcript(
             )
         if kill_all_missing:
             issues.append(
-                "Chưa gọi `manage_subagents(Action='kill_all')` sau khi SubAgent hoàn tất (Quy tắc 1.17)"
+                "Chưa gọi `manage_subagents(Action='kill_all')` sau khi SubAgent hoàn tất (Quy tắc 1.14)"
             )
-        return {
+        return _finalize_violation({
             "decision": "continue",
             "reason": (
                 f"{GUARD_MARKER} Phát hiện vi phạm quy trình điều phối tác tử: "
                 f"{'; '.join(issues)}. Yêu cầu hoàn tất đầy đủ các bước còn thiếu trước khi bàn giao."
             ),
-        }
+        })
 
     # Check 3 (VULN-05): Branch Blindness Guard
     maker_workspaces: list[tuple[int, str]] = []
@@ -1109,7 +1134,7 @@ def evaluate_transcript(
 
     if maker_workspaces and any(ws == "inherit" for _, ws in qa_workspaces) and not has_workspace_sync:
         maker_mode = maker_workspaces[-1][1]
-        return {
+        return _finalize_violation({
             "decision": "continue",
             "reason": (
                 f"{GUARD_MARKER} Phát hiện vi phạm VULN-05 (Branch Blindness): "
@@ -1117,29 +1142,38 @@ def evaluate_transcript(
                 "mà chưa thực hiện đồng bộ nhánh. QA có nguy cơ kiểm thử trên mã nguồn cũ của nhánh cha. "
                 "Yêu cầu Quản đốc thực hiện đồng bộ workspace trước khi QA nghiệm thu."
             ),
-        }
+        })
 
-    # Check 4 (Rule 1.12): SubAgent Report Path Presence, Full Read & Downstream Context Gate
-    has_critic_or_qa_ran = has_qa or has_code_critic or has_compliance_critic or has_e2e_critic
-    if has_subagent_message and has_critic_or_qa_ran and not candidate_report_paths:
-        return {
+    # Check 4 (Rule 1.10): SubAgent Report Path Presence, Full Read & Downstream Context Gate
+    # Exempt read-only TypeName="research" Critics from requiring a physical report_path on disk
+    # (they return structured findings directly via [Message], resolving the Catch-22 deadlock).
+    has_write_enabled_checker = any(
+        c["is_qa"]
+        or (
+            (c["is_code_critic"] or c["is_compliance_critic"] or c["is_e2e_critic"])
+            and c["type_name"].lower() != "research"
+        )
+        for c in classified
+    )
+    if has_subagent_message and has_write_enabled_checker and not candidate_report_paths:
+        return _finalize_violation({
             "decision": "continue",
             "reason": (
-                f"{GUARD_MARKER} Vi phạm Quy tắc 1.12 (Lean Handoff & Chốt chặn đọc Artifact): "
+                f"{GUARD_MARKER} Vi phạm Quy tắc 1.10 (Lean Handoff & Chốt chặn đọc Artifact): "
                 "SubAgent (Critic/QA) đã gửi [Message] nhưng không đính kèm 'report_path' hợp lệ. "
                 "Yêu cầu SubAgent cung cấp 'report_path' và Quản đốc gọi read_file đọc đầy đủ trước khi kết thúc lượt."
             ),
-        }
+        })
 
     if missing_handoff_context_violations:
-        return {
+        return _finalize_violation({
             "decision": "continue",
             "reason": (
-                f"{GUARD_MARKER} Vi phạm Quy tắc 1.12 (Chuyển tiếp ngữ cảnh Handoff): "
+                f"{GUARD_MARKER} Vi phạm Quy tắc 1.10 (Chuyển tiếp ngữ cảnh Handoff): "
                 f"{'; '.join(missing_handoff_context_violations)}. "
                 "Yêu cầu truyền rõ report_path vào Prompt của SubAgent kế tiếp để tránh mất ngữ cảnh."
             ),
-        }
+        })
 
     unread_reports: list[str] = []
     skimmed_reports: list[str] = []
@@ -1156,34 +1190,34 @@ def evaluate_transcript(
 
     if skimmed_reports or unread_reports:
         if len(unread_reports) == 1 and not skimmed_reports:
-            return {
+            return _finalize_violation({
                 "decision": "continue",
                 "reason": (
-                    f"{GUARD_MARKER} Vi phạm Quy tắc 1.12 (Chốt chặn đọc Artifact): "
+                    f"{GUARD_MARKER} Vi phạm Quy tắc 1.10 (Chốt chặn đọc Artifact): "
                     f"Quản đốc chưa đọc báo cáo đầy đủ tại '{unread_reports[0]}' do SubAgent cung cấp. "
                     "Yêu cầu gọi read_file kiểm tra nội dung trước khi kết thúc lượt."
                 ),
-            }
+            })
 
-        rule_1_12_reasons: list[str] = []
+        rule_1_10_reasons: list[str] = []
         if skimmed_reports:
             skimmed_list = ", ".join(f"'{p}'" for p in skimmed_reports)
-            rule_1_12_reasons.append(
-                f"{GUARD_MARKER} Vi phạm Quy tắc 1.12 (Chống đọc lướt Artifact): "
+            rule_1_10_reasons.append(
+                f"{GUARD_MARKER} Vi phạm Quy tắc 1.10 (Chống đọc lướt Artifact): "
                 f"Quản đốc chỉ đọc lướt một phần nhỏ (< 20 dòng) của báo cáo {skimmed_list}. "
                 "Yêu cầu gọi read_file đọc đầy đủ nội dung báo cáo trước khi kết thúc lượt."
             )
         if unread_reports:
             unread_list = ", ".join(f"'{p}'" for p in unread_reports)
-            rule_1_12_reasons.append(
-                f"{GUARD_MARKER} Vi phạm Quy tắc 1.12 (Chốt chặn đọc Artifact): "
+            rule_1_10_reasons.append(
+                f"{GUARD_MARKER} Vi phạm Quy tắc 1.10 (Chốt chặn đọc Artifact): "
                 f"Quản đốc chưa đọc báo cáo đầy đủ tại {unread_list} do SubAgent cung cấp. "
                 "Yêu cầu gọi read_file kiểm tra nội dung trước khi kết thúc lượt."
             )
-        return {
+        return _finalize_violation({
             "decision": "continue",
-            "reason": "\n".join(rule_1_12_reasons),
-        }
+            "reason": "\n".join(rule_1_10_reasons),
+        })
 
     return {"decision": "allow"}
 
@@ -1210,6 +1244,9 @@ def evaluate_hook_payload(
         execution_num = 0
 
     if execution_num >= max_retries + 1:
+        return {"decision": "allow"}
+
+    if payload.get("continuationActive") is True and execution_num >= max_retries:
         return {"decision": "allow"}
 
     if is_subagent_session([], payload):
