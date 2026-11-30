@@ -275,6 +275,63 @@ def _should_defer_global_hook_to_workspace(
     return False
 
 
+def is_external_non_triad_workspace(
+    payload: dict[str, Any] | None,
+    script_file: str | Path,
+) -> bool:
+    """Return True ONLY when `script_file` executes from `~/.gemini/config` on an existing external folder lacking `.agents/hooks.json` and Triad `GEMINI.md`."""
+    if not isinstance(payload, dict):
+        return False
+    if os.environ.get("ANTIGRAVITY_FORCE_GLOBAL_HOOK") == "1":
+        return False
+
+    try:
+        script_path = Path(script_file).resolve()
+        global_cfg = (Path.home() / ".gemini" / "config").resolve()
+    except OSError:
+        return False
+
+    try:
+        is_global_copy = script_path.is_relative_to(global_cfg)
+    except ValueError:
+        is_global_copy = False
+    if not is_global_copy:
+        return False
+
+    raw_ws: Any = None
+    ws_paths = payload.get("workspacePaths")
+    if isinstance(ws_paths, list) and ws_paths and ws_paths[0]:
+        raw_ws = ws_paths[0]
+    if not raw_ws:
+        raw_ws = payload.get("cwd") or payload.get("workspaceRoot") or payload.get("workspace")
+    if not raw_ws:
+        return False
+
+    try:
+        ws = Path(str(raw_ws)).resolve()
+    except OSError:
+        return False
+
+    if ws == global_cfg or not ws.is_dir():
+        return False
+
+    for ancestor in (ws, *ws.parents):
+        if ancestor == global_cfg:
+            continue
+        if (ancestor / ".agents" / "hooks.json").is_file():
+            return False
+        gemini_md = ancestor / "GEMINI.md"
+        if gemini_md.is_file():
+            try:
+                content = gemini_md.read_text(encoding="utf-8", errors="ignore").lower()
+            except OSError:
+                content = ""
+            if "triad" in content or "dynamic triad" in content:
+                return False
+
+    return True
+
+
 def _read_jsonl_steps(path: Path) -> list[dict[str, Any]]:
     steps: list[dict[str, Any]] = []
     try:

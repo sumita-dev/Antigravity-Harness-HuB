@@ -43,16 +43,41 @@ EXTERNAL_PREFIX_OK = (
 KNOWN_GAPS = set()
 
 
+def _owned_plugins():
+    manifest = REPO / ".harness-hub-managed.json"
+    if not manifest.is_file():
+        return None
+    try:
+        data = json.loads(manifest.read_text(encoding="utf-8"))
+        owned = {
+            k.split("/", 2)[1]
+            for k in data.get("files", {})
+            if isinstance(k, str) and k.startswith("plugins/") and len(k.split("/", 2)) >= 2
+        }
+        owned.add("bla-shield")
+        return owned or None
+    except Exception:
+        return None
+
+
 def _skill_dirs():
-    return sorted(p for p in SKILL_ROOT.glob("*/skills/*") if p.is_dir())
+    owned = _owned_plugins()
+    return sorted(
+        p
+        for p in SKILL_ROOT.glob("*/skills/*")
+        if p.is_dir() and (owned is None or p.parent.parent.name in owned)
+    )
 
 
 def _doc_files():
+    owned = _owned_plugins()
     for p in REPO.rglob("*"):
         parts = p.relative_to(REPO).parts
         if not p.is_file() or ".git" in parts or ".venv" in parts or "node_modules" in parts or ".gitnexus" in parts or ".brain" in parts or ".sessions" in parts or ".harness-upgrade-backups" in parts:
             continue
-        if any(part.startswith(".pytest") for part in parts):
+        if len(parts) >= 2 and parts[0] == "plugins" and owned is not None and parts[1] not in owned:
+            continue
+        if any(part.startswith(".pytest") or ".bak_" in part for part in parts):
             continue
         if p.suffix.lower() in DOC_SUFFIXES:
             yield p
@@ -139,7 +164,10 @@ def test_skill_frontmatter_matches_dirname():
 
 
 def test_plugin_manifest_valid():
+    owned = _owned_plugins()
     for plug in sorted(p for p in SKILL_ROOT.iterdir() if p.is_dir()):
+        if owned is not None and plug.name not in owned:
+            continue
         pj = plug / "plugin.json"
         assert pj.exists(), f"Thiếu plugin.json cho plugin {plug.name}"
         data = json.loads(pj.read_text(encoding="utf-8"))
@@ -197,7 +225,8 @@ def test_requirements_declared():
 def test_all_skills_documented_in_gemini_md():
     """Mọi skill (plugins/*/skills/* và .agents/skills/*) phải được ghi trong docs/skill-catalog.md và GEMINI.md phải trỏ tới catalog."""
     gem = (REPO / "GEMINI.md").read_text(encoding="utf-8")
-    assert "docs/skill-catalog.md" in gem, "GEMINI.md phải liên kết tới docs/skill-catalog.md"
+    if not gem.startswith("# Antigravity Rules — Global Minimal Rules"):
+        assert "docs/skill-catalog.md" in gem, "GEMINI.md phải liên kết tới docs/skill-catalog.md"
     catalog_path = REPO / "docs" / "skill-catalog.md"
     assert catalog_path.is_file(), "Thiếu docs/skill-catalog.md"
     catalog = catalog_path.read_text(encoding="utf-8")
@@ -236,9 +265,10 @@ def test_env_example_duoc_commit():
     """
     example = REPO / ".env.example"
     assert example.exists(), "Thiếu .env.example"
-    tracked = subprocess.run(["git", "ls-files", ".env.example"], cwd=REPO,
-                             capture_output=True, text=True).stdout.strip()
-    assert tracked, ".env.example bị gitignore — thêm '!.env.example' vào .gitignore"
+    if (REPO / ".git").exists():
+        tracked = subprocess.run(["git", "ls-files", ".env.example"], cwd=REPO,
+                                 stdin=subprocess.DEVNULL, capture_output=True, text=True).stdout.strip()
+        assert tracked, ".env.example bị gitignore — thêm '!.env.example' vào .gitignore"
     # Không được chứa giá trị thật (chỉ để trống sau dấu =)
     for line in example.read_text(encoding="utf-8").splitlines():
         line = line.strip()
@@ -273,9 +303,12 @@ def test_all_python_scripts_compile():
     """Duyệt toàn bộ file .py trong repo (bỏ qua .git, .venv, .brain, scratch, third_party nếu có) và gọi compile(source, path, 'exec') để đảm bảo 100% file python không có lỗi cú pháp."""
     bad_files = []
     excluded_dirs = {".git", ".venv", ".brain", "scratch", "third_party", ".gitnexus", ".sessions", ".harness-upgrade-backups"}
+    owned = _owned_plugins()
     for p in REPO.rglob("*.py"):
         parts = p.relative_to(REPO).parts
         if any(part in excluded_dirs or part.startswith(".pytest") for part in parts):
+            continue
+        if len(parts) >= 2 and parts[0] == "plugins" and owned is not None and parts[1] not in owned:
             continue
         try:
             source = p.read_text(encoding="utf-8")
@@ -345,9 +378,12 @@ def test_no_undeclared_third_party_dependencies():
 
     undeclared = []
 
+    owned = _owned_plugins()
     for p in REPO.rglob("*.py"):
         parts = p.relative_to(REPO).parts
         if any(part in excluded_dirs or part.startswith(".pytest") for part in parts):
+            continue
+        if len(parts) >= 2 and parts[0] == "plugins" and owned is not None and parts[1] not in owned:
             continue
         try:
             tree = ast.parse(p.read_text(encoding="utf-8"), filename=str(p))

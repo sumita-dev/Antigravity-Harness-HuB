@@ -40,15 +40,19 @@ def _run_hook_cli(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def test_hooks_json_registers_anti_hallucination_hook() -> None:
-    """Verify .agents/hooks.json registers unified_stop_pipeline.py and legacy .agent/ is removed."""
+    """Verify .agents/hooks.json (or global hooks.json) registers unified_stop_pipeline.py and legacy .agent/ is removed."""
     assert not (REPO_ROOT / ".agent").exists()
-    hooks_path = REPO_ROOT / ".agents/hooks.json"
-    assert hooks_path.is_file(), "Missing .agents/hooks.json"
+    hooks_path = (
+        (REPO_ROOT / ".agents/hooks.json")
+        if (REPO_ROOT / ".agents/hooks.json").is_file()
+        else (REPO_ROOT / "hooks.json")
+    )
+    assert hooks_path.is_file(), "Missing hooks.json"
     data = json.loads(hooks_path.read_text(encoding="utf-8"))
     stop_hooks = data.get("auto-code-harvester", {}).get("Stop", [])
     commands = [h.get("command", "") for h in stop_hooks if isinstance(h, dict)]
     assert any("scripts/unified_stop_pipeline.py" in cmd for cmd in commands), (
-        "scripts/unified_stop_pipeline.py not registered in .agents/hooks.json"
+        "scripts/unified_stop_pipeline.py not registered in hooks.json"
     )
 
 

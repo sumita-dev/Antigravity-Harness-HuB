@@ -27,7 +27,12 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 AGENTS_DIR = REPO_ROOT / ".agents"
-HOOKS_JSON_PATH = AGENTS_DIR / "hooks.json"
+HOOKS_JSON_PATH = (
+    AGENTS_DIR / "hooks.json"
+    if (AGENTS_DIR / "hooks.json").is_file()
+    else (REPO_ROOT / "hooks.json")
+)
+HOOKS_CWD = HOOKS_JSON_PATH.parent
 
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
@@ -40,7 +45,7 @@ def _write_jsonl(path: Path, rows: list[dict[str, Any]]) -> Path:
     return path
 
 
-def _run_hook_command(command: str, payload: dict[str, Any], *, cwd: Path = AGENTS_DIR) -> tuple[int, dict[str, Any], str]:
+def _run_hook_command(command: str, payload: dict[str, Any], *, cwd: Path = HOOKS_CWD) -> tuple[int, dict[str, Any], str]:
     tokens = shlex.split(command, posix=True)
     if tokens and tokens[0] in ("python", "python3", "py"):
         tokens[0] = sys.executable
@@ -84,7 +89,7 @@ def test_eval_1_hook_contract_compliance(tmp_path: Path) -> None:
             "invocationNum": 0,
             "initialNumSteps": 1,
         },
-        cwd=AGENTS_DIR,
+        cwd=HOOKS_CWD,
     )
     assert rc == 0, stderr
     steps = pre_out.get("injectSteps", [])
@@ -105,7 +110,7 @@ def test_eval_1_hook_contract_compliance(tmp_path: Path) -> None:
             "invocationNum": 1,
             "initialNumSteps": 1,
         },
-        cwd=AGENTS_DIR,
+        cwd=HOOKS_CWD,
     )
     assert rc2 == 0, stderr2
     assert pre_out2.get("injectSteps") == []
@@ -138,7 +143,7 @@ def test_eval_1_hook_contract_compliance(tmp_path: Path) -> None:
             "terminationReason": "NO_TOOL_CALL",
             "fullyIdle": True,
         },
-        cwd=AGENTS_DIR,
+        cwd=HOOKS_CWD,
     )
     assert rc_stop == 0, stop_err
     assert stop_out.get("decision") == "continue"
@@ -154,7 +159,7 @@ def test_eval_1_hook_contract_compliance(tmp_path: Path) -> None:
             "workspacePaths": [str(REPO_ROOT)],
             "fullyIdle": False,
         },
-        cwd=AGENTS_DIR,
+        cwd=HOOKS_CWD,
     )
     assert rc_gate == 0, gate_err
     assert gate_out == {"decision": "allow"}
@@ -641,16 +646,13 @@ def test_eval_6_zero_context_poisoning_and_budget_caps(tmp_path: Path) -> None:
     assert gemini_bytes <= 9_000, f"GEMINI.md is {gemini_bytes} bytes (> 9,000 B)"
     assert global_gemini_bytes <= 2_500, f"configs/global_gemini.md is {global_gemini_bytes} bytes (> 2,500 B)"
 
+    from scripts import lint_harness_skills
+
     fm_re = re.compile(r"\A---\s*\n(.*?)\n---\s*(?:\n|\Z)", re.DOTALL)
-    for base in (REPO_ROOT / "plugins", REPO_ROOT / ".agents" / "skills"):
-        if not base.is_dir():
-            continue
-        for skill_md in base.rglob("SKILL.md"):
-            if "node_modules" in skill_md.parts:
-                continue
-            m = fm_re.match(skill_md.read_text(encoding="utf-8"))
-            assert m is not None, f"Missing frontmatter in {skill_md}"
-            meta = yaml.safe_load(m.group(1)) or {}
-            desc = str(meta.get("description") or "")
-            desc_bytes = len(desc.encode("utf-8"))
-            assert desc_bytes <= 280, f"{skill_md.relative_to(REPO_ROOT)} description is {desc_bytes} B (> 280 B)"
+    for skill_md in lint_harness_skills._discover_skill_files(REPO_ROOT):
+        m = fm_re.match(skill_md.read_text(encoding="utf-8"))
+        assert m is not None, f"Missing frontmatter in {skill_md}"
+        meta = yaml.safe_load(m.group(1)) or {}
+        desc = str(meta.get("description") or "")
+        desc_bytes = len(desc.encode("utf-8"))
+        assert desc_bytes <= 280, f"{skill_md.relative_to(REPO_ROOT)} description is {desc_bytes} B (> 280 B)"

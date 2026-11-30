@@ -160,6 +160,10 @@ def _enforce_deterministic_marketing_gate(
         )
 
     raw_claims = dossier.get("claims") if isinstance(dossier, dict) else []
+    has_dossier_claims = isinstance(raw_claims, list) and any(
+        isinstance(c, dict) and str(c.get("claim_id") or "").strip()
+        for c in raw_claims
+    )
     verified_claim_ids = {
         str(c.get("claim_id")).strip()
         for c in (raw_claims if isinstance(raw_claims, list) else [])
@@ -173,6 +177,10 @@ def _enforce_deterministic_marketing_gate(
             mapped_ids = draft.get("mapped_claim_ids")
             if not isinstance(mapped_ids, list):
                 gate_issues.append("Creator draft 'mapped_claim_ids' must be a list")
+            elif len(mapped_ids) == 0 and (verified_claim_ids or has_dossier_claims):
+                gate_issues.append(
+                    "Creator draft 'mapped_claim_ids' cannot be empty when dossier contains claims"
+                )
             else:
                 unverified_mapped = [
                     str(cid).strip()

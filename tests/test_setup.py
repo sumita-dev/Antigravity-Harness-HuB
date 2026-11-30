@@ -10,7 +10,10 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[1]
 POWERSHELL = shutil.which("pwsh") or shutil.which("powershell")
-pytestmark = pytest.mark.skipif(not POWERSHELL, reason="PowerShell is unavailable")
+pytestmark = [
+    pytest.mark.skipif(not POWERSHELL, reason="PowerShell is unavailable"),
+    pytest.mark.skipif(not (REPO / "setup/setup.ps1").is_file(), reason="setup/setup.ps1 only present in source repository"),
+]
 
 
 def install(target, extra_args=None, extra_env=None):

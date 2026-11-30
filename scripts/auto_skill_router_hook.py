@@ -26,6 +26,7 @@ if str(REPO_ROOT) not in sys.path:
 from scripts._hook_common import (  # noqa: E402
     _should_defer_global_hook_to_workspace,
     is_genuine_user_step,
+    parse_transcript_with_hydration,
     reconfigure_utf8_stdio,
 )
 
@@ -42,6 +43,14 @@ ALLOWED_SUBAGENT_MODELS = frozenset({"inherit", "flash_lite", "flash", "pro"})
 
 USER_REQUEST_TAG_RE = re.compile(
     r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>",
+    re.DOTALL | re.IGNORECASE,
+)
+ADDITIONAL_METADATA_TAG_RE = re.compile(
+    r"<ADDITIONAL_METADATA>\s*.*?\s*</ADDITIONAL_METADATA>",
+    re.DOTALL | re.IGNORECASE,
+)
+USER_SETTINGS_CHANGE_TAG_RE = re.compile(
+    r"<USER_SETTINGS_CHANGE>\s*.*?\s*</USER_SETTINGS_CHANGE>",
     re.DOTALL | re.IGNORECASE,
 )
 
@@ -63,13 +72,19 @@ MUTATION_INTENT_RE = re.compile(
 
 
 def _extract_clean_user_input(raw_input: str) -> str:
-    """Extract inner `<USER_REQUEST>` content if wrapped by Antigravity system tags."""
+    """Extract inner `<USER_REQUEST>` content if wrapped by Antigravity system tags, falling back to outer approval text when `<USER_REQUEST>` is empty."""
     text = (raw_input or "").strip()
     if not text:
         return ""
     m = USER_REQUEST_TAG_RE.search(text)
     if m:
-        return m.group(1).strip()
+        inner = m.group(1).strip()
+        if inner:
+            return inner
+        stripped = USER_REQUEST_TAG_RE.sub("", text)
+        stripped = ADDITIONAL_METADATA_TAG_RE.sub("", stripped)
+        stripped = USER_SETTINGS_CHANGE_TAG_RE.sub("", stripped)
+        return stripped.strip()
     return text
 
 
@@ -226,6 +241,18 @@ def evaluate_pre_invocation_payload(
     if _should_defer_global_hook_to_workspace(payload, __file__):
         return empty_response
 
+    if (
+        payload.get("isSubagent")
+        or payload.get("is_subagent")
+        or payload.get("parentConversationId")
+        or payload.get("parent_conversation_id")
+        or payload.get("isWorkflowAgent")
+        or payload.get("is_workflow_agent")
+        or payload.get("workflowId")
+        or payload.get("workflow_id")
+    ):
+        return empty_response
+
     raw_inv = payload.get("invocationNum")
     if raw_inv is not None:
         try:
@@ -239,7 +266,29 @@ def evaluate_pre_invocation_payload(
         if (is_zero_based and inv_num >= 1) or (not is_zero_based and inv_num > 1):
             return empty_response
 
-    if _transcript_already_has_router_in_current_turn(payload.get("transcriptPath")):
+    from scripts.enforce_triad_process_hook import is_subagent_session
+
+    transcript_path = payload.get("transcriptPath")
+    parsed_steps: list[dict[str, Any]] = []
+    if isinstance(transcript_path, str) and transcript_path and Path(transcript_path).is_file():
+        parsed_steps = parse_transcript_with_hydration(transcript_path)
+    if parsed_steps:
+        if is_subagent_session(parsed_steps, payload):
+            return empty_response
+    else:
+        raw_last_input = str(payload.get("lastUserInput") or "")
+        if raw_last_input.strip():
+            synthetic_steps = [
+                {
+                    "type": "USER_INPUT",
+                    "source": "USER_EXPLICIT",
+                    "content": raw_last_input,
+                }
+            ]
+            if is_subagent_session(synthetic_steps, payload):
+                return empty_response
+
+    if _transcript_already_has_router_in_current_turn(transcript_path):
         return empty_response
 
     user_input = _extract_clean_user_input(str(payload.get("lastUserInput") or ""))
@@ -290,11 +339,18 @@ def evaluate_pre_invocation_payload(
     ws_has_triad = _workspace_has_triad_rules(payload)
     extra_guard = ""
     if ws_has_triad is False:
-        extra_guard = (
-            " | workspace_triad=MISSING_LOCAL_GEMINI"
-            " | sandbox_guard=Reviewer/Critic MUST use TypeName='research' (read-only),"
-            " Builder use Workspace='share', keep 'browser' idle, Zero-Paraphrase Handoff"
-        )
+        extra_guard += " | workspace_triad=MISSING_LOCAL_GEMINI"
+    if not is_readonly:
+        if ws_has_triad is False:
+            extra_guard += (
+                " | sandbox_guard=Reviewer/Critic MUST use TypeName='research' (never 'self'),"
+                " QA Auditor use Model='flash', Builder use Workspace='share', keep 'browser' idle"
+            )
+        else:
+            extra_guard += (
+                " | sandbox_guard=Reviewer/Critic MUST use TypeName='research' (never 'self'),"
+                " QA Auditor use Model='flash'"
+            )
 
     conversation_id = str(payload.get("conversationId") or payload.get("conversation_id") or "")
     try:

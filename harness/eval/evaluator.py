@@ -36,11 +36,13 @@ DEFAULT_RED_FLAG_PHRASES: list[str] = [
 
 
 def is_eval_ready() -> bool:
-    """Check if Google ADK evaluation module is installed and functional."""
+    """Check if Google ADK evaluation module is installed and supports config-bound AgentEvaluator instantiation."""
     try:
-        importlib.import_module("google.adk.evaluation")
+        adk_eval = importlib.import_module("google.adk.evaluation")
+        evaluator_cls = getattr(adk_eval, "AgentEvaluator")
+        evaluator_cls({})
         return True
-    except (ImportError, AttributeError):
+    except Exception:
         return False
 
 

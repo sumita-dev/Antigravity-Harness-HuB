@@ -13,7 +13,7 @@ Invoked via Antigravity `run_workflow` tool:
             "max_qa_rounds": 2,
             "max_total_cycles": 3,
             "parallel_qa": False,  # Optional: run QA Audit + Security/Static check in parallel
-            "qa_workspace": "inherit",  # Optional: "inherit" (with branch sync guard) or "share"
+            "qa_workspace": "share",  # Optional: "share" (default isolated) or "inherit" (with branch sync guard)
         },
     )
 
@@ -126,6 +126,7 @@ MAKER_HANDOFF_SCHEMA: Dict[str, Any] = {
         "workspace_path": {"type": "string"},
         "branch": {"type": "string"},
         "commit_sha": {"type": "string"},
+        "spec_sha256": {"type": "string"},
         "modified_files": {"type": "array", "items": {"type": "string"}},
         "test_command": {"type": "string"},
         "test_exit_code": {"type": "integer"},
@@ -138,6 +139,20 @@ MAKER_HANDOFF_SCHEMA: Dict[str, Any] = {
 _SPECULATIVE_RE = re.compile(
     r"\b(?:should\s+work|probably|looks\s+good\s+to\s+me|seems\s+to|"
     r"it\s+should\s+be\s+fine|chắc\s+là|có\s+lẽ|dường\s+như)\b",
+    re.IGNORECASE,
+)
+
+_SHELL_NOOP_PREFIX_RE = re.compile(
+    r"^\s*(?:echo|rem|true|:)\b",
+    re.IGNORECASE,
+)
+
+_REAL_TEST_CMD_RE = re.compile(
+    r"\b(?:pytest|py\.test|unittest|npm\s+(?:run\s+)?test|pnpm\s+(?:run\s+)?test|"
+    r"yarn\s+test|vitest|jest|cargo\s+test|go\s+test|ruff|mypy|tsc|py_compile|"
+    r"compileall|eslint|biome|flake8|bandit|semgrep|gitleaks|trivy|"
+    r"lint_harness_skills|audit_antigravity|harness_doctor|run_pytest_windows|"
+    r"run_verification|clean_state_check)\b",
     re.IGNORECASE,
 )
 
@@ -212,6 +227,7 @@ def _enforce_deterministic_critique_gate(
 def _enforce_deterministic_qa_gate(
     qa_verdict: Any,
     maker_handoff: Any,
+    expected_spec_sha256: str = "",
 ) -> Dict[str, Any]:
     """Enforce deterministic QA evidence & Maker handoff validity before honoring APPROVE."""
     if not isinstance(qa_verdict, dict):
@@ -227,6 +243,26 @@ def _enforce_deterministic_qa_gate(
 
     gate_issues: list[str] = _validate_maker_handoff_deterministic(maker_handoff)
 
+    exp_spec_sha = str(expected_spec_sha256 or "").strip()
+    maker_spec_sha = (
+        str(maker_handoff.get("spec_sha256") or "").strip()
+        if isinstance(maker_handoff, dict)
+        else ""
+    )
+    qa_spec_sha = str(qa_verdict.get("spec_sha256") or "").strip()
+    if exp_spec_sha and maker_spec_sha and exp_spec_sha != maker_spec_sha:
+        gate_issues.append(
+            f"spec_sha256 mismatch (expected={exp_spec_sha!r} vs maker={maker_spec_sha!r})"
+        )
+    if exp_spec_sha and qa_spec_sha and exp_spec_sha != qa_spec_sha:
+        gate_issues.append(
+            f"spec_sha256 mismatch (expected={exp_spec_sha!r} vs qa={qa_spec_sha!r})"
+        )
+    if maker_spec_sha and qa_spec_sha and maker_spec_sha != qa_spec_sha:
+        gate_issues.append(
+            f"spec_sha256 mismatch (maker={maker_spec_sha!r} vs qa={qa_spec_sha!r})"
+        )
+
     summary_val = str(qa_verdict.get("summary") or "")
     if not summary_val.strip():
         gate_issues.append("QA summary is empty")
@@ -237,6 +273,7 @@ def _enforce_deterministic_qa_gate(
     if not isinstance(cmds, list) or len(cmds) == 0:
         gate_issues.append("APPROVE requires non-empty executed_commands with exit_code == 0")
     else:
+        has_real_runner = False
         for idx, item in enumerate(cmds):
             if not isinstance(item, dict):
                 gate_issues.append(f"executed_commands[{idx}] is not an object")
@@ -245,8 +282,14 @@ def _enforce_deterministic_qa_gate(
             ec = item.get("exit_code")
             if not cmd_str:
                 gate_issues.append(f"executed_commands[{idx}].command is empty")
+            elif not _SHELL_NOOP_PREFIX_RE.match(cmd_str) and _REAL_TEST_CMD_RE.search(cmd_str):
+                has_real_runner = True
             if not isinstance(ec, int) or isinstance(ec, bool) or ec != 0:
                 gate_issues.append(f"executed_commands[{idx}].exit_code must be 0 for APPROVE (got {ec!r})")
+        if not has_real_runner:
+            gate_issues.append(
+                "APPROVE requires at least one real verification runner command in executed_commands"
+            )
 
     if gate_issues:
         merged_findings = list(qa_verdict.get("findings") or [])
@@ -291,7 +334,7 @@ async def run_app_triad(workflow_args: Dict[str, Any]) -> Dict[str, Any]:
     max_qa_rounds = int(workflow_args.get("max_qa_rounds", 2))
     max_total_cycles = int(workflow_args.get("max_total_cycles", 3))
     parallel_qa = bool(workflow_args.get("parallel_qa", False))
-    qa_workspace = str(workflow_args.get("qa_workspace") or "inherit").strip() or "inherit"
+    qa_workspace = str(workflow_args.get("qa_workspace") or "share").strip() or "share"
     sync_before_qa = bool(workflow_args.get("sync_before_qa", True))
     total_cycles = 0
 
@@ -400,7 +443,7 @@ async def run_app_triad(workflow_args: Dict[str, Any]) -> Dict[str, Any]:
         sync_note = f"qa_workspace={qa_workspace}"
         maker_commit = str(maker_handoff.get("commit_sha") or "").strip()
         maker_ws_path = str(maker_handoff.get("workspace_path") or "").strip()
-        if qa_workspace == "inherit" and sync_before_qa and maker_commit:
+        if sync_before_qa and maker_commit:
             if not re.fullmatch(r"[0-9a-fA-F]{7,40}", maker_commit):
                 sync_note = (
                     f"invalid commit_sha rejected ({maker_commit!r}); "
@@ -417,7 +460,10 @@ async def run_app_triad(workflow_args: Dict[str, Any]) -> Dict[str, Any]:
                             WaitMsBeforeAsync=5000,
                             toolSummary="Verify Maker commit sync",
                         )
-                        sync_note = f"verified commit_sha={maker_commit} available for QA sync"
+                        sync_note = (
+                            f"verified commit_sha={maker_commit} available for QA sync "
+                            f"(qa_workspace={qa_workspace}; cwd={maker_ws_path})"
+                        )
                     except Exception as exc:
                         sync_note = f"sync check warning ({exc}); QA MUST run tests inside workspace_path={maker_ws_path}"
                 else:
@@ -428,9 +474,9 @@ async def run_app_triad(workflow_args: Dict[str, Any]) -> Dict[str, Any]:
         qa_prompt = (
             "# FIXED PREFIX: SYSTEM INVARIANTS & ROLE SPECIFICATION\n"
             "Role: QA Auditor (Independent Verifier).\n"
-            "Invariants: Rerun test suite deterministically against Maker's exact workspace_path/commit_sha "
-            "(never stale parent HEAD), verify physical paths, zero secrets, "
-            "and attach executed_commands with exit_code == 0 for APPROVE.\n\n"
+            f"Invariants: Rerun test suite deterministically with cwd at Maker's exact workspace_path ({maker_ws_path or 'N/A'}) "
+            f"and commit_sha ({maker_commit or 'N/A'}) (never stale parent HEAD), verify physical paths, zero secrets, "
+            "and attach real test runner executed_commands with exit_code == 0 for APPROVE.\n\n"
             "# VARIABLE TASK BRIEF:\n"
             f"Task:\n{task}\n\n"
             f"{sync_ctx}\n\n"
@@ -463,8 +509,12 @@ async def run_app_triad(workflow_args: Dict[str, Any]) -> Dict[str, Any]:
                     model="flash",
                 ),
             )
-            qa_verdict = _enforce_deterministic_qa_gate(qa_verdict, maker_handoff)
-            sec_verdict = _enforce_deterministic_qa_gate(sec_verdict, maker_handoff)
+            qa_verdict = _enforce_deterministic_qa_gate(
+                qa_verdict, maker_handoff, expected_spec_sha256=spec_sha256
+            )
+            sec_verdict = _enforce_deterministic_qa_gate(
+                sec_verdict, maker_handoff, expected_spec_sha256=spec_sha256
+            )
             log(f"Parallel Security Verifier R{qa_idx} verdict: {sec_verdict.get('verdict')}")
             if sec_verdict.get("verdict") != "APPROVE":
                 merged_verdict = (
@@ -487,7 +537,9 @@ async def run_app_triad(workflow_args: Dict[str, Any]) -> Dict[str, Any]:
                 workspace=qa_workspace,
                 model="flash",
             )
-            qa_verdict = _enforce_deterministic_qa_gate(qa_verdict, maker_handoff)
+            qa_verdict = _enforce_deterministic_qa_gate(
+                qa_verdict, maker_handoff, expected_spec_sha256=spec_sha256
+            )
         log(f"QA Auditor R{qa_idx} verdict: {qa_verdict.get('verdict')}")
 
         if qa_verdict.get("verdict") == "APPROVE":

@@ -208,11 +208,12 @@ def extract_error_details(content: str, error: str) -> tuple[str, str]:
 
 _WORKSPACE_SPECIFIC_PATTERNS = (
     re.compile(r"\b(?:localhost|127\.0\.0\.1|0\.0\.0\.0)\b(?::\d+)?|\[::1\](?::\d+)?", re.IGNORECASE),
-    re.compile(r"(?:sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|AIza[A-Za-z0-9_-]{30,}|Bearer\s+[A-Za-z0-9._-]{20,})"),
+    re.compile(r"(?:sk-[A-Za-z0-9]{20,}|ghp_[A-Za-z0-9]{20,}|AIza[A-Za-z0-9_-]{30,}|Bearer\s+[A-Za-z0-9._-]{20,}|password\s*=)", re.IGNORECASE),
     re.compile(r"\b(?:JIRA-\d+|PR\s*#\d+)\b", re.IGNORECASE),
     re.compile(r"(?:[A-Za-z]:\\|[A-Za-z]:/|/tmp/)", re.IGNORECASE),
     re.compile(r"\b(?:VTN-BrowserPC|Secondbrain|AntiGravity)\b", re.IGNORECASE),
     re.compile(r"<SYSTEM_MESSAGE>", re.IGNORECASE),
+    re.compile(r"[\\/]\.gemini[\\/]antigravity[\\/]brain[\\/]", re.IGNORECASE),
 )
 
 

@@ -1,11 +1,21 @@
 <!-- gitnexus:start -->
 # GitNexus — Code Intelligence
 
-This project is indexed by GitNexus as **Antigravity-Harness-HuB** (12860 symbols, 27884 relationships, 300 execution flows). Use the GitNexus MCP tools to understand code, assess impact, and navigate safely.
+This project is indexed by GitNexus as **Antigravity-Harness-HuB** (12860 symbols, 27884 relationships, 300 execution flows). Use the GitNexus MCP tools **when the `gitnexus` MCP server is connected**, or use the deterministic local CLI / AST fallback below when `gitnexus` MCP is not registered.
 
 > Index stale? Run `node .gitnexus/run.cjs analyze` from the project root — it auto-selects an available runner. No `.gitnexus/run.cjs` yet? `npx gitnexus analyze` (npm 11 crash → `npm i -g gitnexus`; #1939).
+> **Repository Stub Hygiene:** `gitnexus analyze` appends a generated block into `AGENTS.md` and creates `CLAUDE.md` (already gitignored). Immediately run `git checkout -- AGENTS.md` after `gitnexus analyze` in this repository to preserve the `< 1,000 B` pointer stub invariant (`test_repo_integrity.py`).
 
-## Always Do
+## MCP Mode vs Deterministic Local CLI Fallback
+
+- **When `gitnexus` MCP server IS connected:** Call MCP tools `impact(...)`, `context(...)`, `detect_changes(...)`, `query(...)`, and `explain(...)` directly.
+- **When `gitnexus` MCP server is NOT connected (First-Class Local Fallback):** Never guess or fabricate MCP outputs. Run deterministic local CLI & AST equivalents instead:
+  - Index / freshness check: `node .gitnexus/run.cjs status` (or `npx gitnexus status`)
+  - Upstream callers & symbol references: `rg -n "\bsymbolName\b" harness scripts workflows plugins tests`
+  - AST symbol & syntax verification: `python scripts/audit_code.py` and `AppWorkflowStore` AST symbol grounding
+  - Pre-commit change verification: `git diff --stat` and `python scripts/run_pytest_windows.py -q`
+
+## Always Do (When `gitnexus` MCP Server Is Connected)
 
 - **MUST run impact analysis before editing any symbol.** Before modifying a function, class, or method, run `impact({target: "symbolName", direction: "upstream"})` and report the blast radius (direct callers, affected processes, risk level) to the user.
 - **MUST run `detect_changes()` before committing** to verify your changes only affect expected symbols and execution flows. For regression review, compare against the default branch: `detect_changes({scope: "compare", base_ref: "main"})`.

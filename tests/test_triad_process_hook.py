@@ -47,9 +47,13 @@ def _run_hook_cli(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def test_hooks_json_registers_triad_process_hook_at_stop_3() -> None:
-    """Verify .agents/hooks.json registers unified_stop_pipeline.py (timeout 60) and .agent/ is removed."""
+    """Verify .agents/hooks.json (or global hooks.json) registers unified_stop_pipeline.py (timeout 60) and .agent/ is removed."""
     assert not (REPO_ROOT / ".agent").exists()
-    cfg_path = REPO_ROOT / ".agents/hooks.json"
+    cfg_path = (
+        (REPO_ROOT / ".agents/hooks.json")
+        if (REPO_ROOT / ".agents/hooks.json").is_file()
+        else (REPO_ROOT / "hooks.json")
+    )
     data = json.loads(cfg_path.read_text(encoding="utf-8"))
     stop_list = data["auto-code-harvester"]["Stop"]
     assert len(stop_list) == 1

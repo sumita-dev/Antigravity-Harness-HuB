@@ -20,6 +20,7 @@ pytest-cache-files*
 # GitNexus local index cache
 .gitnexus/
 .claude/
+CLAUDE.md
 
 .vscode/
 reports/

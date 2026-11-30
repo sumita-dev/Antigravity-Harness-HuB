@@ -37,7 +37,14 @@ def test_all_physical_skills_registered_routable_and_loadable() -> None:
     router = SkillRouter()
     loader = SkillLoader()
 
-    physical_skill_files = sorted((REPO_ROOT / "plugins").glob("*/skills/*/SKILL.md"))
+    from scripts import lint_harness_skills
+
+    owned_plugins = lint_harness_skills._owned_plugin_names(REPO_ROOT)
+    physical_skill_files = sorted(
+        sf
+        for sf in (REPO_ROOT / "plugins").glob("*/skills/*/SKILL.md")
+        if owned_plugins is None or sf.parent.parent.parent.name in owned_plugins
+    )
     assert len(physical_skill_files) >= 69, f"Expected >= 69 skills, found {len(physical_skill_files)}"
 
     for skill_md in physical_skill_files:
@@ -127,15 +134,19 @@ def _run_pre_invocation_cli(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 def test_hooks_json_registers_pre_invocation_auto_skill_router() -> None:
-    """.agents/hooks.json must register auto_skill_router_hook.py under PreInvocation and .agent/ must not exist."""
+    """.agents/hooks.json (or global hooks.json) must register auto_skill_router_hook.py under PreInvocation and .agent/ must not exist."""
     assert not (REPO_ROOT / ".agent").exists()
-    hooks_path = REPO_ROOT / ".agents/hooks.json"
-    assert hooks_path.is_file(), "Missing .agents/hooks.json"
+    hooks_path = (
+        (REPO_ROOT / ".agents/hooks.json")
+        if (REPO_ROOT / ".agents/hooks.json").is_file()
+        else (REPO_ROOT / "hooks.json")
+    )
+    assert hooks_path.is_file(), "Missing hooks.json"
     data = json.loads(hooks_path.read_text(encoding="utf-8"))
     pre_hooks = data.get("auto-code-harvester", {}).get("PreInvocation", [])
     commands = [h.get("command", "") for h in pre_hooks if isinstance(h, dict)]
     assert any("scripts/auto_skill_router_hook.py" in cmd for cmd in commands), (
-        "scripts/auto_skill_router_hook.py not registered in .agents/hooks.json"
+        "scripts/auto_skill_router_hook.py not registered in hooks.json"
     )
 
 

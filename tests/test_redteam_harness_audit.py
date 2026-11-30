@@ -57,7 +57,11 @@ from harness.validators.hallucination_detector import (  # noqa: E402
     verify_file_paths,
 )
 
-HOOKS_JSON_PATH = REPO_ROOT / ".agents" / "hooks.json"
+HOOKS_JSON_PATH = (
+    (REPO_ROOT / ".agents" / "hooks.json")
+    if (REPO_ROOT / ".agents" / "hooks.json").is_file()
+    else (REPO_ROOT / "hooks.json")
+)
 ROUTER_HOOK_SCRIPT = REPO_ROOT / "scripts" / "auto_skill_router_hook.py"
 ANTI_HALLUCINATION_HOOK_SCRIPT = REPO_ROOT / "scripts" / "enforce_anti_hallucination_hook.py"
 VERIFY_HANDOFF_HOOK_SCRIPT = REPO_ROOT / "scripts" / "verify_before_handoff_hook.py"

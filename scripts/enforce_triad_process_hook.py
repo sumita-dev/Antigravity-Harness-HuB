@@ -42,8 +42,11 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from scripts._hook_common import (  # noqa: E402
+    _extract_message_body,
     _should_defer_global_hook_to_workspace,
+    _strip_system_message_envelope,
     extract_message_sender,
+    is_external_non_triad_workspace,
     is_subagent_message_step,
     is_system_hook_feedback_step,
     parse_transcript_with_hydration,
@@ -80,6 +83,32 @@ EXEMPT_BASENAMES = {
     "_open-questions.md",
     "memory.md",
 }
+
+LEARN_APPROVED_META_BASENAMES = {
+    "skill.md",
+    "gemini.md",
+    "agents.md",
+    ".gitignore",
+}
+LEARN_CODE_EXT_RE = re.compile(
+    r"\b[\w./\\-]+\.(?:py|pyi|js|jsx|ts|tsx|mjs|cjs|ps1|sh|go|rs)\b",
+    re.IGNORECASE,
+)
+
+READ_FILE_ERROR_RE = re.compile(
+    r"(?:Error:|does\s+not\s+exist|FileNotFoundError|No\s+such\s+file|"
+    r"cannot\s+find\s+the\s+path|cannot\s+find\s+the\s+file|"
+    r"file\s+not\s+found|is\s+a\s+directory|permission\s+denied)",
+    re.IGNORECASE,
+)
+VERDICT_REJECT_RE = re.compile(
+    r"\bverdict[\*_`\"']*\s*[:=][\s\*_`\"']*(?:REJECT|REJECTED|FAIL|FAILED)\b",
+    re.IGNORECASE,
+)
+VERDICT_APPROVE_RE = re.compile(
+    r"\bverdict[\*_`\"']*\s*[:=][\s\*_`\"']*(?:APPROVE|APPROVED|PASS|PASSED)\b",
+    re.IGNORECASE,
+)
 
 EXEMPT_PATH_SEGMENTS = (
     "/.gemini/antigravity/brain/",
@@ -302,18 +331,38 @@ def is_subagent_session(
     steps: list[dict[str, Any]],
     payload: dict[str, Any] | None = None,
 ) -> bool:
-    """Detect whether the current session belongs to an invoked SubAgent rather than Root Orchestrator."""
+    """Detect whether the current session belongs to an invoked SubAgent or `run_workflow` worker rather than Root Orchestrator."""
     if isinstance(payload, dict):
-        if payload.get("isSubagent") or payload.get("is_subagent"):
+        if (
+            payload.get("isSubagent")
+            or payload.get("is_subagent")
+            or payload.get("isWorkflowAgent")
+            or payload.get("is_workflow_agent")
+        ):
             return True
         parent_id = _clean_arg_val(
             payload.get("parentConversationId") or payload.get("parent_conversation_id")
         )
         if parent_id:
             return True
+        workflow_id = _clean_arg_val(
+            payload.get("workflowId") or payload.get("workflow_id")
+        )
+        if workflow_id:
+            return True
 
     if not steps:
         return False
+
+    for step in steps:
+        for tc_name, _ in _extract_step_tool_calls(step):
+            if tc_name == "finish":
+                return True
+        step_tool = _normalize_tool_name(
+            step.get("tool") or step.get("name") or step.get("tool_name") or ""
+        )
+        if step_tool == "finish":
+            return True
 
     first_step = steps[0]
     first_type = str(first_step.get("type") or "")
@@ -654,24 +703,34 @@ def _parse_optional_int(val: Any) -> int | None:
 
 
 def _is_token_report_artifact(path_str: str) -> bool:
-    """Return True if a backtick/quote token path looks like a report/artifact rather than raw data."""
+    """Return True if a backtick/quote token path looks like a report/artifact rather than repo source or raw data."""
     norm = path_str.replace("\\", "/").lower()
     basename = Path(norm).name.lower()
+    ext = Path(norm).suffix.lower()
     if any(seg in norm for seg in ("/raw/", "/raw_data/", "/raw_dumps/")) or norm.startswith(
         ("raw/", "raw_data/", "raw_dumps/")
     ):
         return False
-    if any(
+    is_artifact_container = any(
         seg in norm
         for seg in (
             "/.gemini/antigravity/brain/",
             "/antigravity/brain/",
             "/brain/",
             "/.brain/",
+            "/scratch/",
             "/artifacts/",
         )
-    ) or norm.startswith(("brain/", ".brain/", "artifacts/")):
-        return True
+    ) or norm.startswith(("brain/", ".brain/", "scratch/", "artifacts/"))
+    if is_artifact_container:
+        return ext not in {".py", ".pyi", ".js", ".jsx", ".ts", ".tsx", ".sh", ".ps1"}
+    if ext in {".py", ".pyi", ".js", ".jsx", ".ts", ".tsx", ".sh", ".ps1", ".go", ".rs", ".java", ".cs"}:
+        return False
+    if any(
+        seg in norm
+        for seg in ("/scripts/", "/harness/", "/tests/", "/plugins/", "/workflows/")
+    ) or norm.startswith(("scripts/", "harness/", "tests/", "plugins/", "workflows/")):
+        return False
     if re.search(
         r"(?:report|audit|review|verdict|handoff|spec|summary|evidence|critique|qa[_-]|output)",
         basename,
@@ -683,19 +742,25 @@ def _is_token_report_artifact(path_str: str) -> bool:
 def _is_report_sufficiently_read(
     cand_resolved: Path,
     read_ranges: list[tuple[int | None, int | None]] | None,
+    *,
+    read_failed: bool = False,
 ) -> tuple[bool, bool]:
     """Return `(is_read, was_skimmed)` for a candidate report_path.
 
-    If `read_file` was called without StartLine/EndLine, it is treated as a full read.
+    If `read_file` failed or was never called, returns `(False, False)`.
+    If `read_file` was called without StartLine/EndLine (and did not fail), it is treated as a full read.
     If all calls used StartLine/EndLine covering < 20 lines on a > 30-line file, treat as skimmed.
     """
-    if not read_ranges:
+    if read_failed or not read_ranges:
         return False, False
 
-    if any(start is None and end is None for start, end in read_ranges):
+    has_unbounded_read = any(start is None and end is None for start, end in read_ranges)
+    if not cand_resolved.is_file():
+        if cand_resolved.parent.exists():
+            return False, False
         return True, False
 
-    if not cand_resolved.is_file():
+    if has_unbounded_read:
         return True, False
 
     try:
@@ -1084,6 +1149,9 @@ def evaluate_transcript(
     run_cmd_steps: list[int] = []
     schedule_steps: list[int] = []
     read_file_calls: dict[str, list[tuple[int | None, int | None]]] = {}
+    failed_read_paths: set[str] = set()
+    pending_read_calls: list[list[str]] = []
+    unresolved_rejections: dict[str, dict[str, Any]] = {}
     candidate_report_paths: list[str] = []
     seen_candidate_norms: set[str] = set()
     has_subagent_message = False
@@ -1092,6 +1160,20 @@ def evaluate_transcript(
     last_kill_all_pos: tuple[int, int] = (-1, -1)
     last_selective_kill_pos: tuple[int, int] = (-1, -1)
     tier2_text_fragments: list[str] = []
+
+    def _checker_verdict_bucket(r_info: dict[str, Any]) -> str | None:
+        if r_info["is_qa"]:
+            return "qa"
+        if r_info["is_design_reviewer"]:
+            return "design_reviewer"
+        if (
+            r_info["is_code_critic"]
+            or r_info["is_compliance_critic"]
+            or r_info["is_e2e_critic"]
+            or r_info["is_content_critic"]
+        ):
+            return "critic"
+        return None
 
     if last_user_idx >= 0:
         user_prompt = str(steps[last_user_idx].get("content") or "")
@@ -1111,8 +1193,10 @@ def evaluate_transcript(
                 retry_count += 1
         if is_planner:
             last_planner_step = step
+            pending_read_calls.clear()
 
         step_tcs = _extract_step_tool_calls(step)
+        step_read_by_tc_idx: dict[int, list[str]] = {}
         for tc_seq, (tc_name, tc_args) in enumerate(step_tcs):
             if tc_name in ("run_command", "bash", "execute_command", "shell", "run_terminal_cmd", "cmd"):
                 run_cmd_steps.append(step_idx)
@@ -1132,13 +1216,16 @@ def evaluate_transcript(
                 end_line = _parse_optional_int(
                     tc_args.get("EndLine") or tc_args.get("end_line") or tc_args.get("endLine")
                 )
+                this_call_norms: list[str] = []
                 for key in ("Path", "path", "TargetFile", "target_file", "FilePath", "file_path", "filename"):
                     val = _clean_arg_val(tc_args.get(key))
                     if val:
                         resolved = _resolve_candidate_report_path(val, eff_payload)
-                        read_file_calls.setdefault(resolved.as_posix().lower(), []).append(
+                        r_norm = resolved.as_posix().lower()
+                        read_file_calls.setdefault(r_norm, []).append(
                             (start_line, end_line)
                         )
+                        this_call_norms.append(r_norm)
                 for list_key in ("files", "paths", "TargetFiles"):
                     val_list = tc_args.get(list_key)
                     if isinstance(val_list, list):
@@ -1146,10 +1233,17 @@ def evaluate_transcript(
                             item_str = _clean_arg_val(item)
                             if item_str:
                                 resolved = _resolve_candidate_report_path(item_str, eff_payload)
-                                read_file_calls.setdefault(resolved.as_posix().lower(), []).append(
+                                r_norm = resolved.as_posix().lower()
+                                read_file_calls.setdefault(r_norm, []).append(
                                     (start_line, end_line)
                                 )
+                                this_call_norms.append(r_norm)
+                if this_call_norms:
+                    step_read_by_tc_idx[tc_seq] = this_call_norms
+                    pending_read_calls.append(this_call_norms)
             elif tc_name in MUTATION_TOOL_NAMES:
+                if "design_reviewer" in unresolved_rejections:
+                    unresolved_rejections["design_reviewer"]["remediated"] = True
                 for p in _extract_mutation_paths(tc_name, tc_args):
                     if not is_exempt_orchestrator_path(p, eff_payload):
                         if p not in non_exempt_mutations:
@@ -1165,6 +1259,12 @@ def evaluate_transcript(
                         "conv_id": "",
                     }
                 subagent_invocations.append((step_idx, tc_seq, tc_args, rec))
+                r_info = rec["role_info"]
+                if r_info["is_app_maker"] or r_info["is_e2e_engineer"] or r_info["is_mkt_creator"]:
+                    for rej_entry in unresolved_rejections.values():
+                        rej_entry["remediated"] = True
+                elif r_info["is_researcher"] and "design_reviewer" in unresolved_rejections:
+                    unresolved_rejections["design_reviewer"]["remediated"] = True
                 prompt_val = _clean_arg_val(tc_args.get("Prompt") or tc_args.get("prompt"))
                 _check_downstream_handoff_context(
                     rec["role_info"],
@@ -1187,6 +1287,12 @@ def evaluate_transcript(
                         "role_info": target_rec["role_info"],
                         "tc_args": target_rec["tc_args"],
                     })
+                    tr_info = target_rec["role_info"]
+                    if tr_info["is_app_maker"] or tr_info["is_e2e_engineer"] or tr_info["is_mkt_creator"]:
+                        for rej_entry in unresolved_rejections.values():
+                            rej_entry["remediated"] = True
+                    elif tr_info["is_researcher"] and "design_reviewer" in unresolved_rejections:
+                        unresolved_rejections["design_reviewer"]["remediated"] = True
                     _check_downstream_handoff_context(
                         target_rec["role_info"],
                         msg_val,
@@ -1207,9 +1313,108 @@ def evaluate_transcript(
                     if isinstance(conv_ids, list) and any(_clean_arg_val(cid) for cid in conv_ids):
                         last_selective_kill_pos = (step_idx, tc_seq)
 
+        embedded_tr = step.get("tool_results") or step.get("tool_responses")
+        if isinstance(embedded_tr, list) and pending_read_calls:
+            for idx_r, tr in enumerate(embedded_tr):
+                if not isinstance(tr, dict):
+                    continue
+                tr_tool = _normalize_tool_name(
+                    tr.get("tool_name") or tr.get("name") or tr.get("tool") or ""
+                )
+                matched_norms: list[str] = []
+                if idx_r in step_read_by_tc_idx and (
+                    not tr_tool
+                    or tr_tool in ("read_file", "view_file", "read_text_file", "read_multiple_files")
+                ):
+                    matched_norms = step_read_by_tc_idx[idx_r]
+                elif (
+                    tr_tool in ("read_file", "view_file", "read_text_file", "read_multiple_files")
+                    and pending_read_calls
+                ):
+                    matched_norms = pending_read_calls.pop(0)
+                if matched_norms:
+                    tr_out = "\n".join(
+                        str(tr.get(k) or "")
+                        for k in ("content", "output", "result", "stderr")
+                        if isinstance(tr.get(k), str)
+                    )
+                    if READ_FILE_ERROR_RE.search(tr_out):
+                        failed_read_paths.update(matched_norms)
+                    else:
+                        failed_read_paths.difference_update(matched_norms)
+            pending_read_calls.clear()
+        elif (
+            not is_planner
+            and pending_read_calls
+            and not is_system_hook_feedback_step(step)
+            and not is_subagent_message_step(step)
+            and str(step.get("type") or "").strip().upper() != "USER_INPUT"
+            and str(step.get("source") or "").strip().upper() != "USER_EXPLICIT"
+        ):
+            step_read_tool = _normalize_tool_name(
+                step.get("tool_name") or step.get("name") or step.get("tool") or ""
+            )
+            if not step_read_tool or step_read_tool in (
+                "read_file",
+                "view_file",
+                "read_text_file",
+                "read_multiple_files",
+            ):
+                matched_norms = pending_read_calls.pop(0)
+                step_out = _step_text(step)
+                if READ_FILE_ERROR_RE.search(step_out):
+                    failed_read_paths.update(matched_norms)
+                else:
+                    failed_read_paths.difference_update(matched_norms)
+
         s_text = f"{content}\n{_step_text(step)}"
         if is_subagent_message_step(step):
             has_subagent_message = True
+
+            sender_id = extract_message_sender(content)
+            msg_role_info: dict[str, Any] | None = None
+            if sender_id and sender_id in conv_id_to_role:
+                msg_role_info = conv_id_to_role[sender_id]["role_info"]
+            else:
+                prior_events: list[tuple[tuple[int, int], dict[str, Any]]] = [
+                    ((inv_i, inv_s), r["role_info"])
+                    for inv_i, inv_s, _, r in subagent_invocations
+                    if inv_i < step_idx
+                ]
+                prior_events.extend(
+                    ((sm["step_idx"], sm["tc_seq"]), sm["role_info"])
+                    for sm in tracked_send_messages
+                    if sm["step_idx"] < step_idx
+                )
+                if prior_events:
+                    prior_events.sort(key=lambda item: item[0])
+                    msg_role_info = prior_events[-1][1]
+
+            if msg_role_info is not None:
+                v_bucket = _checker_verdict_bucket(msg_role_info)
+                if v_bucket is not None:
+                    msg_body = _extract_message_body(_strip_system_message_envelope(content))
+                    m_rej = VERDICT_REJECT_RE.search(msg_body)
+                    m_app = VERDICT_APPROVE_RE.search(msg_body)
+                    is_rej_verdict = m_rej is not None and (
+                        m_app is None or m_rej.start() < m_app.start()
+                    )
+                    is_app_verdict = m_app is not None and (
+                        m_rej is None or m_app.start() < m_rej.start()
+                    )
+                    if is_rej_verdict:
+                        prev_cnt = int(unresolved_rejections.get(v_bucket, {}).get("count", 0))
+                        unresolved_rejections[v_bucket] = {
+                            "role": msg_role_info["role"] or v_bucket,
+                            "remediated": False,
+                            "count": prev_cnt + 1,
+                        }
+                    elif is_app_verdict:
+                        if (
+                            v_bucket in unresolved_rejections
+                            and unresolved_rejections[v_bucket].get("remediated")
+                        ):
+                            unresolved_rejections.pop(v_bucket, None)
 
             def _add_candidate_report(raw_cand: str) -> None:
                 cand_clean = raw_cand.strip()
@@ -1265,6 +1470,39 @@ def evaluate_transcript(
                 ),
             }
         return violation
+
+    # Approved /learn customization exemption: anchor to genuine Artifact Proceed approval on learning_proposal.md
+    turn_user_text = str(steps[last_user_idx].get("content") or "") if last_user_idx >= 0 else ""
+    raw_combined_user_text = f"{turn_user_text}\n{eff_payload.get('lastUserInput') or ''}"
+    combined_user_text = raw_combined_user_text.lower()
+    inner_user_reqs = "\n".join(
+        m.group(1) for m in USER_REQUEST_BLOCK_RE.finditer(raw_combined_user_text)
+    )
+    non_header_lines = "\n".join(
+        ln
+        for ln in raw_combined_user_text.splitlines()
+        if "comments on artifact uri:" not in ln.lower()
+        and "the user has approved this document" not in ln.lower()
+    )
+    is_learn_approved_turn = (
+        "comments on artifact uri:" in combined_user_text
+        and "learning_proposal.md" in combined_user_text
+        and "the user has approved this document" in combined_user_text
+        and not LEARN_CODE_EXT_RE.search(inner_user_reqs)
+        and not LEARN_CODE_EXT_RE.search(non_header_lines)
+    )
+    learn_mutations_meta_only = all(
+        Path(p.replace("\\", "/")).name.lower() in LEARN_APPROVED_META_BASENAMES
+        for p in non_exempt_mutations
+    )
+    if (
+        is_learn_approved_turn
+        and len(subagent_invocations) == 0
+        and len(tracked_send_messages) == 0
+        and bool(non_exempt_mutations)
+        and learn_mutations_meta_only
+    ):
+        return {"decision": "allow"}
 
     # Check 1 (VULN-01A): Direct code/project file mutation by Root Orchestrator with 0 subagents
     # Never exempt direct Root Orchestrator file edits even if run_workflow was also invoked (T21).
@@ -1375,8 +1613,31 @@ def evaluate_transcript(
 
     is_tier2 = bool(TIER2_FAST_TRACK_RE.search("\n".join(tier2_text_fragments)))
 
+    subagent_texts_for_learn: list[str] = []
+    for _, _, tc_args, _ in subagent_invocations:
+        subagent_texts_for_learn.append(
+            _clean_arg_val(tc_args.get("Prompt") or tc_args.get("prompt") or "")
+        )
+    for sm in tracked_send_messages:
+        subagent_texts_for_learn.append(
+            _clean_arg_val(sm["tc_args"].get("Message") or sm["tc_args"].get("message") or "")
+        )
+    for s in turn_steps:
+        if is_subagent_message_step(s):
+            subagent_texts_for_learn.append(
+                _extract_message_body(_strip_system_message_envelope(str(s.get("content") or "")))
+            )
+    learn_subagent_no_code_refs = not any(
+        LEARN_CODE_EXT_RE.search(txt) for txt in subagent_texts_for_learn if txt
+    )
+    is_learn_subagent_meta_only = (
+        is_learn_approved_turn
+        and learn_mutations_meta_only
+        and learn_subagent_no_code_refs
+    )
+
     missing_roles: list[str] = []
-    if has_app_maker:
+    if has_app_maker and not is_learn_subagent_meta_only:
         if not is_tier2 and not has_code_critic:
             missing_roles.append("Code Critic")
         if not has_qa:
@@ -1430,7 +1691,15 @@ def evaluate_transcript(
     last_qa_pos = last_pos["qa"]
     last_mkt_creator_pos = last_pos["mkt_creator"]
 
-    if last_app_maker_pos >= (0, 0) and not missing_roles:
+    if (
+        last_app_maker_pos >= (0, 0)
+        and not missing_roles
+        and not (
+            is_learn_subagent_meta_only
+            and last_code_critic_pos == (-1, -1)
+            and last_qa_pos == (-1, -1)
+        )
+    ):
         if (not is_tier2 and last_code_critic_pos < last_app_maker_pos) or (
             last_qa_pos < last_app_maker_pos
         ):
@@ -1589,11 +1858,11 @@ def evaluate_transcript(
             ),
         })
 
-    # Check 4 (Rule 1.10): SubAgent Report Path Presence, Full Read & Downstream Context Gate
-    # Exempt read-only TypeName="research" Critics from requiring a physical report_path on disk
-    # (they return structured findings directly via [Message], resolving the Catch-22 deadlock).
+    # Check 4 (Rule 1.10): SubAgent Report Path Presence, Full Read, Downstream Context & Verdict-Polarity Gate
+    # Exempt read-only TypeName="research" Critics and read-only TypeName="research" QA Auditors from
+    # requiring a physical report_path on disk (they return structured findings directly via [Message]).
     has_write_enabled_checker = any(
-        c["is_qa"]
+        (c["is_qa"] and c["type_name"].lower() != "research")
         or (
             (c["is_code_critic"] or c["is_compliance_critic"] or c["is_e2e_critic"])
             and c["type_name"].lower() != "research"
@@ -1626,12 +1895,46 @@ def evaluate_transcript(
         cand_resolved = _resolve_candidate_report_path(cand_raw, eff_payload)
         cand_norm = cand_resolved.as_posix().lower()
         is_read, was_skimmed = _is_report_sufficiently_read(
-            cand_resolved, read_file_calls.get(cand_norm)
+            cand_resolved,
+            read_file_calls.get(cand_norm),
+            read_failed=(cand_norm in failed_read_paths),
         )
         if was_skimmed:
             skimmed_reports.append(cand_raw)
         elif not is_read:
             unread_reports.append(cand_raw)
+
+    latest_planner_text = str((last_planner_step or {}).get("content") or "").lower()
+    total_rej_count = sum(int(e.get("count", 0)) for e in unresolved_rejections.values())
+    active_rejected_roles = [
+        str(entry["role"])
+        for entry in unresolved_rejections.values()
+        if not (
+            "escalat" in latest_planner_text
+            and (int(entry.get("count", 0)) >= 2 or total_rej_count >= 3)
+        )
+    ]
+
+    if active_rejected_roles:
+        rej_reasons: list[str] = [
+            f"{GUARD_MARKER} Phát hiện SubAgent (Critic/QA) trả phán quyết REJECT/FAIL nhưng chưa được khắc phục và nghiệm thu lại ({', '.join(active_rejected_roles)})."
+        ]
+        if skimmed_reports:
+            skimmed_list = ", ".join(f"'{p}'" for p in skimmed_reports)
+            rej_reasons.append(
+                f"{GUARD_MARKER} Vi phạm Quy tắc 1.10 (Chống đọc lướt Artifact): "
+                f"Quản đốc chỉ đọc lướt một phần nhỏ (< 20 dòng) của báo cáo {skimmed_list}."
+            )
+        if unread_reports:
+            unread_list = ", ".join(f"'{p}'" for p in unread_reports)
+            rej_reasons.append(
+                f"{GUARD_MARKER} Vi phạm Quy tắc 1.10 (Chốt chặn đọc Artifact): "
+                f"Quản đốc chưa đọc báo cáo đầy đủ hoặc tệp không tồn tại tại {unread_list}."
+            )
+        return _finalize_violation({
+            "decision": "continue",
+            "reason": "\n".join(rej_reasons),
+        })
 
     if skimmed_reports or unread_reports:
         if len(unread_reports) == 1 and not skimmed_reports:
@@ -1677,6 +1980,9 @@ def evaluate_hook_payload(
         return {"decision": "allow"}
 
     if _should_defer_global_hook_to_workspace(payload, __file__):
+        return {"decision": "allow"}
+
+    if is_external_non_triad_workspace(payload, __file__):
         return {"decision": "allow"}
 
     if payload.get("fullyIdle") is False:

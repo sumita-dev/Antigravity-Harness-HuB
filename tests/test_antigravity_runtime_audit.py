@@ -180,7 +180,8 @@ def test_t04_switch_profile_advisory_atomic_depth32_and_bla_shield() -> None:
 
     gemini_text = (REPO_ROOT / "GEMINI.md").read_text(encoding="utf-8")
     assert "switch-profile.ps1 / config.json" not in gemini_text
-    assert "customization://" in gemini_text
+    if not gemini_text.startswith("# Antigravity Rules — Global Minimal Rules"):
+        assert "customization://" in gemini_text
 
     pwsh_exe = shutil.which("pwsh") or shutil.which("powershell")
     if pwsh_exe:
@@ -218,15 +219,17 @@ def test_t05_rules_budget_24000_cap_and_telemetry_alignment() -> None:
     assert gemini_path.stat().st_size <= 24_000
     gemini_text = gemini_path.read_text(encoding="utf-8")
     assert "200KB" not in gemini_text
-    assert "600KB" in gemini_text
+    if gemini_text.startswith("# Antigravity Rules — Global Minimal Rules"):
+        assert gemini_path.stat().st_size <= 2_500
+    else:
+        assert "600KB" in gemini_text
 
 
 def test_t06_skill_frontmatter_280b_and_zero_stale_refs() -> None:
     """T06: All SKILL.md descriptions <= 280 UTF-8 bytes and free of stale .agent/hooks.json or Mục 14 references."""
-    skill_files = [
-        *sorted((REPO_ROOT / "plugins").glob("*/skills/*/SKILL.md")),
-        *sorted((REPO_ROOT / ".agents" / "skills").glob("*/SKILL.md")),
-    ]
+    from scripts import lint_harness_skills
+
+    skill_files = lint_harness_skills._discover_skill_files(REPO_ROOT)
     assert len(skill_files) > 0
     for sf in skill_files:
         txt = sf.read_text(encoding="utf-8")

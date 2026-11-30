@@ -25,13 +25,41 @@ MAX_DESCRIPTION_BYTES = 350
 UTF8_BOM = b"\xef\xbb\xbf"
 
 
+def _owned_plugin_names(root: Path) -> set[str] | None:
+    """Return Harness-owned plugin names when `root` is an installed global config target with `.harness-hub-managed.json`."""
+    manifest_path = root / ".harness-hub-managed.json"
+    if not manifest_path.is_file():
+        return None
+    try:
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+        files = data.get("files", {}) if isinstance(data, dict) else {}
+        owned = {
+            k.split("/", 2)[1]
+            for k in files
+            if isinstance(k, str) and k.startswith("plugins/") and len(k.split("/", 2)) >= 2
+        }
+        owned.add("bla-shield")
+        return owned if owned else None
+    except Exception:
+        return None
+
+
 def _discover_skill_files(root: Path) -> list[Path]:
     found: list[Path] = []
-    for base in (root / "plugins", root / ".agents" / "skills"):
-        if base.is_dir():
-            for p in base.rglob("SKILL.md"):
+    owned_plugins = _owned_plugin_names(root)
+    plugins_root = root / "plugins"
+    if plugins_root.is_dir():
+        for plug_dir in sorted(p for p in plugins_root.iterdir() if p.is_dir()):
+            if owned_plugins is not None and plug_dir.name not in owned_plugins:
+                continue
+            for p in plug_dir.rglob("SKILL.md"):
                 if "node_modules" not in p.parts:
                     found.append(p)
+    agents_skills = root / ".agents" / "skills"
+    if agents_skills.is_dir():
+        for p in agents_skills.rglob("SKILL.md"):
+            if "node_modules" not in p.parts:
+                found.append(p)
     return sorted(found)
 
 
@@ -120,10 +148,14 @@ def lint(root: Path) -> list[str]:
             errors.append(f"skill {name}: unclassified (add a route or skill_direct_only entry)")
 
     plugins_dir = root / "plugins"
+    owned_plugins = _owned_plugin_names(root)
     if plugins_dir.is_dir():
         for json_name in ("plugin.json", "mcp_config.json"):
             for json_path in sorted(plugins_dir.rglob(json_name)):
                 if "node_modules" in json_path.parts:
+                    continue
+                rel_parts = json_path.relative_to(plugins_dir).parts
+                if owned_plugins is not None and rel_parts and rel_parts[0] not in owned_plugins:
                     continue
                 try:
                     raw = json_path.read_bytes()

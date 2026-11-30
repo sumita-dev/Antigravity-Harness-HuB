@@ -361,9 +361,13 @@ def test_max_patterns_capping(tmp_path: Path) -> None:
 
 
 def test_hooks_json_configuration() -> None:
-    """Verify that .agents/hooks.json is correctly configured according to Antigravity spec."""
-    hooks_file = REPO_ROOT / ".agents" / "hooks.json"
-    assert hooks_file.exists(), "Missing .agents/hooks.json"
+    """Verify that .agents/hooks.json (or global hooks.json) is correctly configured according to Antigravity spec."""
+    hooks_file = (
+        (REPO_ROOT / ".agents" / "hooks.json")
+        if (REPO_ROOT / ".agents" / "hooks.json").is_file()
+        else (REPO_ROOT / "hooks.json")
+    )
+    assert hooks_file.exists(), "Missing hooks.json"
 
     data = json.loads(hooks_file.read_text(encoding="utf-8"))
     assert "auto-code-harvester" in data

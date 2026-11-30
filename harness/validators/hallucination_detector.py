@@ -254,6 +254,21 @@ IGNORED_PREFIXES = (
 )
 IGNORED_EXTENSIONS = (".com", ".org", ".net", ".io", ".dev", ".ai", ".vn")
 
+POSIX_REMOTE_SYSTEM_PREFIXES = (
+    "/root/",
+    "/etc/",
+    "/var/",
+    "/usr/",
+    "/opt/",
+    "/home/",
+    "/tmp/",
+    "/proc/",
+    "/sys/",
+    "/dev/",
+    "/srv/",
+    "/mnt/",
+)
+
 # Tập hợp các phần mở rộng file hợp lệ để tránh nhầm lẫn với object.attribute hoặc số thập phân (vd: `1.0`, `sys.stdout`)
 VALID_FILE_EXTENSIONS = {
     ".py", ".pyi", ".pyc", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs",
@@ -668,6 +683,7 @@ def verify_file_paths(
                 elif not _is_proposed_or_deleted_path(text, cleaned):
                     missing.append(cleaned)
             elif has_sep:
+                norm_low_cand = expanded.replace("\\", "/").lower()
                 if p_exp.is_absolute():
                     exists = p_exp.exists()
                 elif expanded.startswith(("/", "\\")):
@@ -678,6 +694,13 @@ def verify_file_paths(
                     exists = (resolved_base / p_exp).exists()
                 if exists:
                     verified.append(cleaned)
+                elif (
+                    os.name == "nt"
+                    and not is_file_uri
+                    and cleaned.startswith("/")
+                    and norm_low_cand.startswith(POSIX_REMOTE_SYSTEM_PREFIXES)
+                ):
+                    pass
                 elif not _is_proposed_or_deleted_path(text, cleaned):
                     missing.append(cleaned)
             else:

@@ -157,7 +157,12 @@ def audit_all_skills_and_scripts() -> dict[str, Any]:
     routing: dict[str, Any] = config.get("skill_routing", {})
     direct_only: list[str] = config.get("skill_direct_only", [])
 
-    skill_files = sorted((REPO_ROOT / "plugins").glob("*/skills/*/SKILL.md"))
+    owned_plugins = lint_harness_skills._owned_plugin_names(REPO_ROOT)
+    skill_files = sorted(
+        sf
+        for sf in (REPO_ROOT / "plugins").glob("*/skills/*/SKILL.md")
+        if owned_plugins is None or sf.parent.parent.parent.name in owned_plugins
+    )
     skills_report: list[dict[str, Any]] = []
     broken_links: list[dict[str, str]] = []
     frontmatter_errors: list[str] = []
@@ -221,7 +226,11 @@ def audit_all_skills_and_scripts() -> dict[str, Any]:
         )
 
     # Scan all Python scripts inside plugins/*/skills/*/scripts/**/*.py
-    py_skill_scripts = sorted((REPO_ROOT / "plugins").glob("*/skills/*/scripts/**/*.py"))
+    py_skill_scripts = sorted(
+        ps
+        for ps in (REPO_ROOT / "plugins").glob("*/skills/*/scripts/**/*.py")
+        if owned_plugins is None or ps.relative_to(REPO_ROOT).parts[1] in owned_plugins
+    )
     script_health: list[dict[str, Any]] = []
     for py_script in py_skill_scripts:
         rel_path = py_script.relative_to(REPO_ROOT).as_posix()
@@ -1579,10 +1588,19 @@ def run_bug_probe_12() -> dict[str, Any]:
     (STDIN DevNull Guard) and risking indefinite STDIN hangs on Windows when child processes
     prompt or read from standard input.
     """
+    owned_plugins = lint_harness_skills._owned_plugin_names(REPO_ROOT)
     target_dirs = [REPO_ROOT / "harness", REPO_ROOT / "scripts", REPO_ROOT / "plugins"]
     violations: list[dict[str, Any]] = []
     for d in target_dirs:
         for py_file in sorted(d.rglob("*.py")):
+            rel_parts = py_file.relative_to(REPO_ROOT).parts
+            if (
+                len(rel_parts) >= 2
+                and rel_parts[0] == "plugins"
+                and owned_plugins is not None
+                and rel_parts[1] not in owned_plugins
+            ):
+                continue
             violations.extend(_scan_subprocess_missing_devnull(py_file))
 
     violating_files = sorted({v["file"] for v in violations})

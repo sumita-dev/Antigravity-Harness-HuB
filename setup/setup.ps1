@@ -156,8 +156,8 @@ if ([int]$targetAttr -ne -1 -and (($targetAttr -band [IO.FileAttributes]::Direct
     throw "TargetDirectory must be a directory"
 }
 
-$directoryNames = @("plugins", "harness", "configs", "agents", "rubrics", "scripts", "workflows", ".agents", "docs", "tests")
-$fileNames = @("AGENTS.md", "GEMINI.md", "requirements.txt", ".env.example", "run_harness.py", "README.md", ".gitignore")
+$directoryNames = @("plugins", "harness", "configs", "agents", "rubrics", "scripts", "workflows", ".agents", "docs", "specs", "tests")
+$fileNames = @("AGENTS.md", "GEMINI.md", "requirements.txt", ".env.example", "run_harness.py", "switch-profile.ps1", "README.md", ".gitignore")
 foreach ($name in $directoryNames) {
     $packagedSource = [IO.Path]::GetFullPath((Join-Path $repoRoot $name)).TrimEnd($separator)
     if ($targetDir.TrimEnd($separator).Equals($packagedSource, [StringComparison]::OrdinalIgnoreCase) -or

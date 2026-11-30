@@ -633,6 +633,29 @@ def extract_turn_context(steps: list[dict[str, Any]]) -> dict[str, Any]:
     return extract_turn_context_detailed(steps)
 
 
+def _turn_has_subagent_dispatch_tool(turn_steps: list[dict[str, Any]]) -> bool:
+    """Return True if any tool call in `turn_steps` invoked `send_message` or `finish`."""
+    for step in turn_steps:
+        raw_calls = step.get("tool_calls")
+        if isinstance(raw_calls, list):
+            for tc in raw_calls:
+                if not isinstance(tc, dict):
+                    continue
+                fn_obj = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+                raw_name = _clean_arg_val(
+                    tc.get("name") or tc.get("tool") or fn_obj.get("name") or ""
+                )
+                norm = raw_name.rsplit(":", 1)[-1].strip()
+                if norm in ("send_message", "finish"):
+                    return True
+        step_tool = _clean_arg_val(
+            step.get("tool_name") or step.get("name") or step.get("tool") or ""
+        ).rsplit(":", 1)[-1].strip()
+        if step_tool in ("send_message", "finish"):
+            return True
+    return False
+
+
 def evaluate_transcript(
     transcript_path: Path | str,
     *,
@@ -641,6 +664,7 @@ def evaluate_transcript(
     execution_num: int = 0,
     termination_reason: str = "",
     check_paths: bool = True,
+    _preparsed_steps: list[dict[str, Any]] | None = None,
 ) -> dict[str, str]:
     """Evaluate a transcript JSONL file and return the Stop hook decision payload."""
     if termination_reason and termination_reason != "NO_TOOL_CALL":
@@ -649,7 +673,7 @@ def evaluate_transcript(
     if execution_num >= max_retries + 1:
         return {"decision": "allow"}
 
-    steps = parse_transcript(transcript_path)
+    steps = _preparsed_steps if _preparsed_steps is not None else parse_transcript(transcript_path)
     if not steps:
         return {"decision": "allow"}
 
@@ -754,6 +778,29 @@ def evaluate_hook_payload(
     if not transcript_path or not isinstance(transcript_path, str):
         return {"decision": "allow"}
 
+    steps = parse_transcript(transcript_path)
+    if not steps:
+        return {"decision": "allow"}
+
+    from scripts.enforce_triad_process_hook import is_subagent_session
+
+    has_subagent_flag = bool(
+        payload.get("isSubagent")
+        or payload.get("is_subagent")
+        or payload.get("parentConversationId")
+        or payload.get("parent_conversation_id")
+        or payload.get("isWorkflowAgent")
+        or payload.get("is_workflow_agent")
+        or payload.get("workflowId")
+        or payload.get("workflow_id")
+    )
+    if is_subagent_session(steps, payload):
+        if has_subagent_flag:
+            return {"decision": "allow"}
+        ctx_probe = extract_turn_context_detailed(steps)
+        if _turn_has_subagent_dispatch_tool(ctx_probe["turn_steps"]):
+            return {"decision": "allow"}
+
     base_dir: Path | None = None
     workspace_paths = payload.get("workspacePaths")
     if isinstance(workspace_paths, list) and workspace_paths:
@@ -768,6 +815,7 @@ def evaluate_hook_payload(
         execution_num=execution_num,
         termination_reason=termination_reason,
         check_paths=check_paths,
+        _preparsed_steps=steps,
     )
 
 
