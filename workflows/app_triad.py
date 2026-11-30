@@ -135,6 +135,134 @@ MAKER_HANDOFF_SCHEMA: Dict[str, Any] = {
 }
 
 
+_SPECULATIVE_RE = re.compile(
+    r"\b(?:should\s+work|probably|looks\s+good\s+to\s+me|seems\s+to|"
+    r"it\s+should\s+be\s+fine|chắc\s+là|có\s+lẽ|dường\s+như)\b",
+    re.IGNORECASE,
+)
+
+
+def _validate_maker_handoff_deterministic(maker_handoff: Any) -> list[str]:
+    """Deterministically validate Maker handoff fields before allowing Critique/QA APPROVE."""
+    issues: list[str] = []
+    if not isinstance(maker_handoff, dict):
+        return ["Maker handoff payload is not a JSON object"]
+
+    test_ec = (
+        maker_handoff.get("test_exit_code")
+        if "test_exit_code" in maker_handoff
+        else maker_handoff.get("verification_exit_code")
+    )
+
+    if "status" in maker_handoff:
+        raw_status = maker_handoff.get("status")
+        status_val = str(raw_status if raw_status is not None else "").strip().upper()
+        if status_val != "READY_FOR_CRITIC":
+            issues.append(f"Maker handoff status is {status_val!r} (expected 'READY_FOR_CRITIC')")
+    else:
+        if not (isinstance(test_ec, int) and not isinstance(test_ec, bool) and test_ec == 0):
+            issues.append(
+                "Maker handoff is missing 'status' and has no explicit test_exit_code/verification_exit_code == 0"
+            )
+
+    commit_sha = str(maker_handoff.get("commit_sha") or "").strip()
+    if not re.fullmatch(r"[0-9a-fA-F]{7,40}", commit_sha):
+        issues.append(f"Maker commit_sha {commit_sha!r} is invalid (expected 7-40 hex chars)")
+
+    if test_ec is not None and (
+        not isinstance(test_ec, int) or isinstance(test_ec, bool) or test_ec != 0
+    ):
+        issues.append(f"Maker test_exit_code must be 0 (got {test_ec!r})")
+
+    summary_val = str(maker_handoff.get("summary") or "")
+    if _SPECULATIVE_RE.search(summary_val):
+        issues.append("Maker handoff summary contains speculative language")
+
+    return issues
+
+
+def _enforce_deterministic_critique_gate(
+    critique_verdict: Any,
+    maker_handoff: Any = None,
+) -> Dict[str, Any]:
+    """Reject Critique APPROVE if summary uses speculative language or Maker handoff fails deterministic checks."""
+    if not isinstance(critique_verdict, dict):
+        return {
+            "verdict": "REJECT",
+            "summary": "Invalid critique payload",
+            "findings": ["Critique payload must be an object"],
+        }
+    if critique_verdict.get("verdict") == "APPROVE":
+        gate_issues: list[str] = []
+        if maker_handoff is not None:
+            gate_issues.extend(_validate_maker_handoff_deterministic(maker_handoff))
+        summary_val = str(critique_verdict.get("summary") or "")
+        if _SPECULATIVE_RE.search(summary_val):
+            gate_issues.append("Code Critic summary contains speculative phrasing.")
+        if gate_issues:
+            findings = list(critique_verdict.get("findings") or [])
+            for issue in gate_issues:
+                msg = f"Deterministic Gate: {issue}"
+                if msg not in findings:
+                    findings.append(msg)
+            return {**critique_verdict, "verdict": "REJECT", "findings": findings}
+    return critique_verdict
+
+
+def _enforce_deterministic_qa_gate(
+    qa_verdict: Any,
+    maker_handoff: Any,
+) -> Dict[str, Any]:
+    """Enforce deterministic QA evidence & Maker handoff validity before honoring APPROVE."""
+    if not isinstance(qa_verdict, dict):
+        return {
+            "verdict": "REJECT",
+            "summary": "Invalid QA audit payload",
+            "executed_commands": [],
+            "findings": ["QA verdict payload must be an object"],
+        }
+
+    if qa_verdict.get("verdict") != "APPROVE":
+        return qa_verdict
+
+    gate_issues: list[str] = _validate_maker_handoff_deterministic(maker_handoff)
+
+    summary_val = str(qa_verdict.get("summary") or "")
+    if not summary_val.strip():
+        gate_issues.append("QA summary is empty")
+    elif _SPECULATIVE_RE.search(summary_val):
+        gate_issues.append("QA summary contains speculative language")
+
+    cmds = qa_verdict.get("executed_commands")
+    if not isinstance(cmds, list) or len(cmds) == 0:
+        gate_issues.append("APPROVE requires non-empty executed_commands with exit_code == 0")
+    else:
+        for idx, item in enumerate(cmds):
+            if not isinstance(item, dict):
+                gate_issues.append(f"executed_commands[{idx}] is not an object")
+                continue
+            cmd_str = str(item.get("command") or "").strip()
+            ec = item.get("exit_code")
+            if not cmd_str:
+                gate_issues.append(f"executed_commands[{idx}].command is empty")
+            if not isinstance(ec, int) or isinstance(ec, bool) or ec != 0:
+                gate_issues.append(f"executed_commands[{idx}].exit_code must be 0 for APPROVE (got {ec!r})")
+
+    if gate_issues:
+        merged_findings = list(qa_verdict.get("findings") or [])
+        for issue in gate_issues:
+            msg = f"Deterministic QA Gate: {issue}"
+            if msg not in merged_findings:
+                merged_findings.append(msg)
+        return {
+            **qa_verdict,
+            "verdict": "REJECT",
+            "findings": merged_findings,
+        }
+
+    return qa_verdict
+
+
 def _format_workspace_sync_context(maker_handoff: Dict[str, Any], sync_note: str = "") -> str:
     """Build explicit branch/worktree coordinates so Critic and QA never audit stale parent HEAD."""
     ws_path = str(maker_handoff.get("workspace_path") or "").strip() or "N/A"
@@ -193,6 +321,14 @@ async def run_app_triad(workflow_args: Dict[str, Any]) -> Dict[str, Any]:
     for round_idx in range(1, max_critique_rounds + 1):
         phase(f"Code Critique (Round {round_idx}/{max_critique_rounds}, Rejections {total_cycles}/{max_total_cycles})")
         sync_ctx = _format_workspace_sync_context(maker_handoff)
+        pre_critique_issues = _validate_maker_handoff_deterministic(maker_handoff)
+        pre_critique_note = (
+            "Pre-Critique Maker Handoff Validation: PASS"
+            if not pre_critique_issues
+            else "Pre-Critique Maker Handoff Validation: FAIL — "
+            + "; ".join(pre_critique_issues)
+            + " (MUST REJECT until Maker resolves these blockers)"
+        )
         critic_prompt = (
             "# FIXED PREFIX: SYSTEM INVARIANTS & ROLE SPECIFICATION\n"
             "Role: Code Critic (Independent Read-Only Reviewer).\n"
@@ -201,6 +337,7 @@ async def run_app_triad(workflow_args: Dict[str, Any]) -> Dict[str, Any]:
             "# VARIABLE TASK BRIEF:\n"
             f"Task:\n{task}\n\n"
             f"{sync_ctx}\n\n"
+            f"{pre_critique_note}\n\n"
             f"Maker Handoff:\n{json.dumps(maker_handoff, ensure_ascii=False)}"
         )
         critique_verdict = await agent(
@@ -210,6 +347,10 @@ async def run_app_triad(workflow_args: Dict[str, Any]) -> Dict[str, Any]:
             type_name="research",
             workspace="inherit",
             model="inherit",
+        )
+        critique_verdict = _enforce_deterministic_critique_gate(
+            critique_verdict,
+            maker_handoff=maker_handoff,
         )
         log(f"Code Critic R{round_idx} verdict: {critique_verdict.get('verdict')}")
 
@@ -272,7 +413,9 @@ async def run_app_triad(workflow_args: Dict[str, Any]) -> Dict[str, Any]:
                         sync_cmd = f"git rev-parse --verify {maker_commit}"
                         await call_tool_fn(
                             "run_command",
-                            {"CommandLine": sync_cmd, "WaitMsBeforeAsync": 5000, "toolSummary": "Verify Maker commit sync"},
+                            CommandLine=sync_cmd,
+                            WaitMsBeforeAsync=5000,
+                            toolSummary="Verify Maker commit sync",
                         )
                         sync_note = f"verified commit_sha={maker_commit} available for QA sync"
                     except Exception as exc:
@@ -320,6 +463,8 @@ async def run_app_triad(workflow_args: Dict[str, Any]) -> Dict[str, Any]:
                     model="flash",
                 ),
             )
+            qa_verdict = _enforce_deterministic_qa_gate(qa_verdict, maker_handoff)
+            sec_verdict = _enforce_deterministic_qa_gate(sec_verdict, maker_handoff)
             log(f"Parallel Security Verifier R{qa_idx} verdict: {sec_verdict.get('verdict')}")
             if sec_verdict.get("verdict") != "APPROVE":
                 merged_verdict = (
@@ -342,6 +487,7 @@ async def run_app_triad(workflow_args: Dict[str, Any]) -> Dict[str, Any]:
                 workspace=qa_workspace,
                 model="flash",
             )
+            qa_verdict = _enforce_deterministic_qa_gate(qa_verdict, maker_handoff)
         log(f"QA Auditor R{qa_idx} verdict: {qa_verdict.get('verdict')}")
 
         if qa_verdict.get("verdict") == "APPROVE":

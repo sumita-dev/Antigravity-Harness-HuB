@@ -26,6 +26,18 @@ import sys
 import uuid
 from typing import Any
 
+REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from scripts._hook_common import (  # noqa: E402
+    _should_defer_global_hook_to_workspace,
+    parse_transcript_with_hydration,
+    reconfigure_utf8_stdio,
+)
+
+reconfigure_utf8_stdio()
+
 DEFAULT_MAX_PATTERNS = 50
 MAX_RULES_MARKDOWN_BYTES = 12_000
 STAGING_PATTERNS_FILENAME = "global_code_patterns.staging.json"
@@ -119,26 +131,8 @@ def _is_real_source_fix_file(path_str: str) -> bool:
 
 
 def parse_transcript(transcript_path: Path) -> list[dict[str, Any]]:
-    """Parse transcript.jsonl into a list of step dictionaries."""
-    if not transcript_path.is_file():
-        return []
-
-    steps: list[dict[str, Any]] = []
-    try:
-        with open(transcript_path, "r", encoding="utf-8", errors="ignore") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    data = json.loads(line)
-                    if isinstance(data, dict):
-                        steps.append(data)
-                except Exception:
-                    continue
-    except Exception:
-        return []
-    return steps
+    """Parse transcript.jsonl into a list of step dictionaries (hydrating truncated steps if needed)."""
+    return parse_transcript_with_hydration(transcript_path)
 
 
 def is_command_failure(status: str, content: str, error: str) -> bool:
@@ -744,6 +738,9 @@ def main() -> None:
                     if raw_input and raw_input.strip():
                         payload = json.loads(raw_input)
                         if isinstance(payload, dict):
+                            if _should_defer_global_hook_to_workspace(payload, __file__):
+                                print(json.dumps({}))
+                                return
                             transcript_arg = payload.get("transcriptPath")
                             if not conv_id:
                                 conv_id = payload.get("conversationId", "")

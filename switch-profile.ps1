@@ -1,15 +1,19 @@
-<#
+﻿<#
 .SYNOPSIS
-    Chuyển đổi profile plugin cho Antigravity để tối ưu token theo nhu cầu dự án.
+    Chuyển đổi profile plugin cho Antigravity 2.0 theo chuẩn an toàn (Advisory-First + Atomic Write).
 .DESCRIPTION
     Profiles:
-      all       : Bật đầy đủ toàn bộ plugin (Code, Marketing, Second-Brain, Design, Tools)
-      code      : Chuyên lập trình App/Web (Tắt Marketing, giữ Code + Design + Second-Brain + Tools)
-      marketing : Chuyên sáng tạo nội dung & tăng trưởng (Tắt Code dev nặng, giữ Marketing + Second-Brain + Tools)
+      all       : Bật đầy đủ toàn bộ plugin (Code, BLA-Shield, Marketing, Second-Brain, Design, Tools)
+      code      : Chuyên lập trình App/Web & Bảo mật build (Tắt Marketing, giữ Code + BLA-Shield + Design + Second-Brain + Tools)
+      marketing : Chuyên sáng tạo nội dung & tăng trưởng (Tắt Code dev nặng & BLA-Shield, giữ Marketing + Second-Brain + Tools)
+
+    Mặc định script chạy ở chế độ tư vấn (Advisory Mode), in danh sách lệnh `agy plugin` và liên kết `customization://`
+    chuẩn Antigravity 2.0 để tránh ghi đè trực tiếp `config.json` khi IDE đang mở.
+    Chỉ khi người dùng chủ động truyền `-ForceDirectWrite`, script mới ghi nguyên tử (Atomic Temp + Move-Item) với `-Depth 32`.
 .EXAMPLE
     pwsh -File .\switch-profile.ps1 -Profile code
     pwsh -File .\switch-profile.ps1 -Profile marketing
-    pwsh -File .\switch-profile.ps1 -Profile all
+    pwsh -File .\switch-profile.ps1 -Profile all -ForceDirectWrite
 #>
 
 param (
@@ -18,10 +22,80 @@ param (
     [string]$Profile = "all",
 
     [Parameter(Mandatory = $false)]
-    [Nullable[bool]]$DevTools = $null
+    [Nullable[bool]]$DevTools = $null,
+
+    [Parameter(Mandatory = $false)]
+    [switch]$ForceDirectWrite
 )
 
-$ConfigPath = Join-Path $HOME ".gemini\config\config.json"
+$ProfileTargets = @{
+    "all" = [ordered]@{
+        "code"                   = $true
+        "bla-shield"             = $true
+        "marketing"              = $true
+        "second-brain"           = $true
+        "apple-inspired-design"  = $true
+        "impeccable"             = $true
+        "chrome-devtools-plugin" = $true
+        "computer"               = $true
+    }
+    "code" = [ordered]@{
+        "code"                   = $true
+        "bla-shield"             = $true
+        "apple-inspired-design"  = $true
+        "impeccable"             = $true
+        "chrome-devtools-plugin" = $true
+        "marketing"              = $false
+        "computer"               = $true
+        "second-brain"           = $true
+    }
+    "marketing" = [ordered]@{
+        "code"                   = $false
+        "bla-shield"             = $false
+        "apple-inspired-design"  = $false
+        "impeccable"             = $false
+        "marketing"              = $true
+        "second-brain"           = $true
+        "computer"               = $true
+    }
+}
+
+$Desired = [ordered]@{}
+foreach ($kv in $ProfileTargets[$Profile].GetEnumerator()) {
+    $Desired[$kv.Key] = [bool]$kv.Value
+}
+if ($null -ne $DevTools) {
+    $Desired["chrome-devtools-plugin"] = [bool]$DevTools
+}
+
+$EnabledList  = @($Desired.Keys | Where-Object { $Desired[$_] -eq $true })
+$DisabledList = @($Desired.Keys | Where-Object { $Desired[$_] -eq $false })
+
+Write-Host "--> Profile mục tiêu: $($Profile.ToUpper())" -ForegroundColor Cyan
+Write-Host "    [+] Bật : $($EnabledList -join ', ')" -ForegroundColor Green
+if ($DisabledList.Count -gt 0) {
+    Write-Host "    [-] Tắt : $($DisabledList -join ', ')" -ForegroundColor Yellow
+}
+
+if (-not $ForceDirectWrite) {
+    Write-Host ""
+    Write-Host "[ADVISORY MODE] Khuyến nghị bật/tắt qua giao diện Customizations của Antigravity 2.0:" -ForegroundColor Cyan
+    foreach ($pName in $Desired.Keys) {
+        $stateLabel = if ($Desired[$pName]) { "Bật" } else { "Tắt" }
+        Write-Host "    - [$pName](customization://$pName) ($stateLabel)"
+    }
+    Write-Host "hoặc dùng CLI chính thức:" -ForegroundColor Gray
+    foreach ($pName in $Desired.Keys) {
+        $verb = if ($Desired[$pName]) { "enable" } else { "disable" }
+        Write-Host "    agy plugin $verb $pName"
+    }
+    Write-Host ""
+    Write-Host "Nếu đã đóng IDE và muốn ghi nguyên tử (atomic) trực tiếp, thêm cờ -ForceDirectWrite." -ForegroundColor DarkGray
+    exit 0
+}
+
+$ConfigDir  = Join-Path $HOME ".gemini" | Join-Path -ChildPath "config"
+$ConfigPath = Join-Path $ConfigDir "config.json"
 if (-not (Test-Path $ConfigPath)) {
     Write-Error "Không tìm thấy file cấu hình tại $ConfigPath"
     exit 1
@@ -34,7 +108,7 @@ if ($null -eq $config.plugins) {
     $config | Add-Member -MemberType NoteProperty -Name "plugins" -Value ([PSCustomObject]@{})
 }
 
-function Set-PluginState($pluginName, [bool]$enabled) {
+function Set-PluginState([string]$pluginName, [bool]$enabled) {
     $existing = $config.plugins.$pluginName
     if ($null -eq $existing) {
         $config.plugins | Add-Member -MemberType NoteProperty -Name $pluginName -Value ([PSCustomObject]@{ enabled = $enabled }) -Force
@@ -43,51 +117,14 @@ function Set-PluginState($pluginName, [bool]$enabled) {
     }
 }
 
-switch ($Profile) {
-    "all" {
-        Write-Host "--> Kích hoạt Profile: ALL (Bật Code, Marketing, Second-Brain, Design & Tools)" -ForegroundColor Cyan
-        Set-PluginState "code" $true
-        Set-PluginState "marketing" $true
-        Set-PluginState "second-brain" $true
-        Set-PluginState "apple-inspired-design" $true
-        Set-PluginState "impeccable" $true
-        Set-PluginState "chrome-devtools-plugin" $true
-        Set-PluginState "computer" $true
-    }
-    "code" {
-        Write-Host "--> Kích hoạt Profile: CODE (Tối ưu cho Lập trình App / Web)" -ForegroundColor Green
-        Write-Host "    [+] Bật: code, apple-inspired-design, impeccable, chrome-devtools, second-brain, computer" -ForegroundColor Gray
-        Write-Host "    [-] Tắt: marketing" -ForegroundColor Gray
-        Set-PluginState "code" $true
-        Set-PluginState "apple-inspired-design" $true
-        Set-PluginState "impeccable" $true
-        Set-PluginState "chrome-devtools-plugin" $true
-        Set-PluginState "marketing" $false
-        Set-PluginState "computer" $true
-        Set-PluginState "second-brain" $true
-    }
-    "marketing" {
-        Write-Host "--> Kích hoạt Profile: MARKETING (Tối ưu cho Viết Content / Chiến dịch)" -ForegroundColor Yellow
-        Write-Host "    [+] Bật: marketing, second-brain, computer" -ForegroundColor Gray
-        Write-Host "    [-] Tắt: code, apple-inspired-design, impeccable" -ForegroundColor Gray
-        Set-PluginState "code" $false
-        Set-PluginState "apple-inspired-design" $false
-        Set-PluginState "impeccable" $false
-        Set-PluginState "marketing" $true
-        Set-PluginState "second-brain" $true
-        Set-PluginState "computer" $true
-    }
+foreach ($pName in $Desired.Keys) {
+    Set-PluginState $pName $Desired[$pName]
 }
 
-# Override riêng lẻ nếu người dùng chỉ định
-if ($null -ne $DevTools) {
-    Set-PluginState "chrome-devtools-plugin" $DevTools
-    Write-Host "    [*] Override chrome-devtools-plugin: enabled = $DevTools" -ForegroundColor Yellow
-}
-
-$newJson = $config | ConvertTo-Json -Depth 10
+$newJson  = $config | ConvertTo-Json -Depth 32
+$TempPath = Join-Path $ConfigDir ("config.json.tmp." + $PID)
 $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
-[System.IO.File]::WriteAllText($ConfigPath, $newJson, $utf8NoBom)
+[System.IO.File]::WriteAllText($TempPath, $newJson, $utf8NoBom)
+Move-Item -Path $TempPath -Destination $ConfigPath -Force
 
-Write-Host "[OK] Đã cập nhật profile thành công vào $ConfigPath!" -ForegroundColor Green
-Write-Host "     F5 hoặc mở lại dự án để thấy lượng token giảm rõ rệt trong Customizations." -ForegroundColor Cyan
+Write-Host "[OK] Đã cập nhật nguyên tử (atomic Depth-32) thành công vào $ConfigPath!" -ForegroundColor Green

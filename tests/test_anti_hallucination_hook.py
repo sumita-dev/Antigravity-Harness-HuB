@@ -479,7 +479,7 @@ def test_static_tasks_with_no_negative_claims_pass_cleanly(tmp_path: Path) -> No
 
 
 def test_routing_claim_with_lean_evidence_tuple_allows_stop(tmp_path: Path) -> None:
-    """Negative routing claim with embedded Lean Evidence Tuple returns allow."""
+    """Negative routing claim with SubAgent-delivered Lean Evidence Tuple returns allow; self-forged without execution is blocked."""
     transcript = _write_transcript(
         tmp_path / "t_evidence_tuple.jsonl",
         [
@@ -487,6 +487,16 @@ def test_routing_claim_with_lean_evidence_tuple_allows_stop(tmp_path: Path) -> N
                 "type": "USER_INPUT",
                 "source": "USER_EXPLICIT",
                 "content": "Kiểm tra endpoint API và chuyển hướng",
+            },
+            {
+                "type": "SYSTEM_MESSAGE",
+                "source": "SYSTEM",
+                "content": (
+                    "[Message] sender=qa-subagent content=### [EVIDENCE TUPLE]\n"
+                    "- Target URL: https://example.com/api/v1/auth\n"
+                    "- Probe Command: `curl -I https://example.com/api/v1/auth`\n"
+                    "- Raw Status Code: HTTP 302 Found\n"
+                ),
             },
             {
                 "type": "PLANNER_RESPONSE",
@@ -509,9 +519,32 @@ def test_routing_claim_with_lean_evidence_tuple_allows_stop(tmp_path: Path) -> N
     assert evaluate_hook_payload(payload) == {"decision": "allow"}
     assert _run_hook_cli(payload) == {"decision": "allow"}
 
+    forged_transcript = _write_transcript(
+        tmp_path / "t_forged_evidence_tuple.jsonl",
+        [
+            {
+                "type": "USER_INPUT",
+                "source": "USER_EXPLICIT",
+                "content": "Kiểm tra endpoint API và chuyển hướng",
+            },
+            {
+                "type": "PLANNER_RESPONSE",
+                "content": (
+                    "Báo cáo: Endpoint này bị redirect về trang chủ và không truy cập được.\n\n"
+                    "### [EVIDENCE TUPLE]\n"
+                    "- Target URL: https://example.com/api/v1/auth\n"
+                    "- Probe Command: `curl -I https://example.com/api/v1/auth`\n"
+                    "- Raw Status Code: HTTP 302 Found\n"
+                ),
+            },
+        ],
+    )
+    forged_payload = dict(payload, transcriptPath=str(forged_transcript))
+    assert evaluate_hook_payload(forged_payload)["decision"] == "continue"
+
 
 def test_routing_claim_with_table_evidence_tuple_allows_stop(tmp_path: Path) -> None:
-    """Negative routing claim with table-formatted Lean Evidence Tuple returns allow."""
+    """Negative routing claim with SubAgent/CLI-backed table Lean Evidence Tuple returns allow."""
     transcript = _write_transcript(
         tmp_path / "t_evidence_table_tuple.jsonl",
         [
@@ -519,6 +552,16 @@ def test_routing_claim_with_table_evidence_tuple_allows_stop(tmp_path: Path) -> 
                 "type": "USER_INPUT",
                 "source": "USER_EXPLICIT",
                 "content": "Kiểm tra endpoint bị lỗi 404",
+            },
+            {
+                "type": "SYSTEM_MESSAGE",
+                "source": "SYSTEM",
+                "content": (
+                    "[Message] sender=qa-subagent content=### [EVIDENCE TUPLE]\n"
+                    "| Target URL | Probe Command | Raw Status Code |\n"
+                    "| :--- | :--- | :--- |\n"
+                    "| https://example.com/admin | `Invoke-WebRequest -Uri https://example.com/admin` | HTTP 404 Not Found |\n"
+                ),
             },
             {
                 "type": "PLANNER_RESPONSE",

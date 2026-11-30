@@ -188,6 +188,8 @@ class AppWorkflowStore:
             "sycophancy_phrases": list(res.sycophancy_phrases),
             "unverified_claims": list(res.unverified_claims),
             "unverified_api_claims": list(res.unverified_api_claims),
+            "verified_symbols": list(res.verified_symbols),
+            "unverified_symbols": list(res.unverified_symbols),
             "missing_paths": list(res.missing_paths),
         }
 

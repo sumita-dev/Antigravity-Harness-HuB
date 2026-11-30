@@ -7,7 +7,7 @@ import shutil
 import sys
 import uuid
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import List, Mapping, Optional, Tuple
 
 # Đảm bảo UTF-8 cho Windows console
 if hasattr(sys.stdout, "reconfigure"):
@@ -88,6 +88,22 @@ def resolve_tier_args(raw_args: List[str]) -> Tuple[str, List[str]]:
     return tier, filtered
 
 
+_TRUTHY_VALUES = frozenset({"1", "true", "yes"})
+
+
+def should_apply_low_io_priority(environ: Optional[Mapping[str, str]] = None) -> bool:
+    """Return True when low I/O priority should be applied (local runs, not CI unless forced)."""
+    env = os.environ if environ is None else environ
+    if str(env.get("ANTIGRAVITY_NO_LOW_IO", "")).strip() == "1":
+        return False
+    if str(env.get("ANTIGRAVITY_FORCE_LOW_IO", "")).strip() == "1":
+        return True
+    for key in ("CI", "GITHUB_ACTIONS"):
+        if str(env.get(key, "")).strip().lower() in _TRUTHY_VALUES:
+            return False
+    return True
+
+
 def main() -> int:
     if os.name != "nt":
         print("This runner is intended for Windows; use python -m pytest on other platforms.", file=sys.stderr)
@@ -98,7 +114,7 @@ def main() -> int:
     if cwd not in sys.path:
         sys.path.insert(0, cwd)
 
-    if os.environ.get("ANTIGRAVITY_NO_LOW_IO") != "1":
+    if should_apply_low_io_priority():
         try:
             repo_root = Path(__file__).resolve().parents[1]
             if str(repo_root) not in sys.path:

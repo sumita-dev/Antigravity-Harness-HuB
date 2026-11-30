@@ -15,6 +15,8 @@ Vận hành 8 trụ cột rào chắn thực chứng tự động:
 from __future__ import annotations
 
 import ast
+import builtins
+import importlib
 import os
 import re
 from dataclasses import dataclass, field
@@ -994,6 +996,8 @@ def extract_evidence_tuple(text: str) -> Optional[Dict[str, Any]]:
 def verify_network_and_routing_claims(
     text: str,
     execution_logs: Optional[Union[str, Sequence[Any]]] = None,
+    *,
+    require_logged_execution: bool = False,
 ) -> Dict[str, Any]:
     """Trụ cột 8: Kiểm định tuyên bố định tuyến mạng / chuyển hướng / mã lỗi HTTP (Adversarial Reality Grounding).
 
@@ -1001,6 +1005,8 @@ def verify_network_and_routing_claims(
     Bắt buộc execution_logs phải chứa cả lệnh network probe thực tế (curl, Invoke-WebRequest, requests,...)
     VÀ raw HTTP status output (HTTP 200, 301, 302, 404, 500,...), hoặc văn bản cung cấp khối
     Lean Evidence Tuple (### [EVIDENCE TUPLE]) hoàn chỉnh.
+    Khi `require_logged_execution=True` (chế độ đánh giá transcript runtime), khối `### [EVIDENCE TUPLE]`
+    do AI tự gõ trong `text` KHÔNG được chấp nhận nếu `execution_logs` không có thực thi thật (chống tự bịa tuple - T13).
     """
     stripped_text = _strip_explicit_code_fences(text)
     # Ignore risk/assumption bullets unless they dominate the response (>80% anti-bypass guard)
@@ -1044,18 +1050,23 @@ def verify_network_and_routing_claims(
     has_evidence_tuple = False
     evidence_tuple_data = None
 
-    # 1. Nhận diện cấu trúc Lean Evidence Tuple trong text hoặc execution_logs
-    ev_tuple = extract_evidence_tuple(text)
-    if not ev_tuple and execution_logs and isinstance(execution_logs, str):
-        ev_tuple = extract_evidence_tuple(execution_logs)
+    # 1. Nhận diện cấu trúc Lean Evidence Tuple trong execution_logs hoặc text
+    ev_tuple_logs = (
+        extract_evidence_tuple(execution_logs)
+        if (execution_logs and isinstance(execution_logs, str))
+        else None
+    )
+    ev_tuple_text = extract_evidence_tuple(text)
+    ev_tuple = ev_tuple_logs or ev_tuple_text
 
     if ev_tuple:
-        has_evidence_tuple = True
-        has_probe_cmd = True
-        has_http_status = True
         evidence_tuple_data = ev_tuple
+        if not require_logged_execution or ev_tuple_logs is not None:
+            has_evidence_tuple = True
+            has_probe_cmd = True
+            has_http_status = True
 
-    # 2. Nếu chưa có Lean Evidence Tuple, kiểm tra execution_logs từ CLI
+    # 2. Kiểm tra execution_logs từ CLI / SubAgent wakeup
     if not (has_probe_cmd and has_http_status) and execution_logs:
         extracted_chunks: List[str] = []
         if isinstance(execution_logs, str):
@@ -1085,6 +1096,14 @@ def verify_network_and_routing_claims(
 
         combined_logs = "\n".join(extracted_chunks)
 
+        if not ev_tuple_logs:
+            ev_tuple_logs = extract_evidence_tuple(combined_logs)
+            if ev_tuple_logs:
+                has_evidence_tuple = True
+                has_probe_cmd = True
+                has_http_status = True
+                evidence_tuple_data = ev_tuple_logs
+
         if not has_probe_cmd:
             for pattern in HTTP_PROBE_CMD_PATTERNS:
                 if re.search(pattern, combined_logs, re.IGNORECASE):
@@ -1096,6 +1115,9 @@ def verify_network_and_routing_claims(
                 if re.search(pattern, combined_logs, re.IGNORECASE):
                     has_http_status = True
                     break
+
+        if has_probe_cmd and has_http_status and ev_tuple_text:
+            has_evidence_tuple = True
 
     is_valid = bool(has_probe_cmd and has_http_status)
     unverified = claims_found if not is_valid else []
@@ -1164,11 +1186,55 @@ def verify_evidence_table(text: str) -> Dict[str, Any]:
     }
 
 
+_FILE_SYMBOL_CACHE: Dict[str, Tuple[int, int, Set[str]]] = {}
+_BUILTIN_SYMBOLS: Set[str] = set(dir(builtins)) | {
+    "Path",
+    "Any",
+    "Dict",
+    "List",
+    "Optional",
+    "Sequence",
+    "Set",
+    "Tuple",
+    "Union",
+    "Callable",
+    "dataclass",
+    "field",
+    "pytest",
+}
+
+_EXPLICIT_SYMBOL_ASSERTION_PATTERNS = [
+    re.compile(
+        r"\b(?:hàm|function|method|phương\s+thức|def)\s+`([A-Za-z_][A-Za-z0-9_]{2,})(?:\([^`\r\n]*\))?`",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:class|lớp)\s+`([A-Za-z_][A-Za-z0-9_]{2,})(?:\([^`\r\n]*\))?`",
+        re.IGNORECASE,
+    ),
+]
+
+_SYMBOL_NEGATION_OR_HYPOTHETICAL_RE = re.compile(
+    r"\b(?:không\s+(?:tồn\s+tại|có)|chưa\s+(?:tồn\s+tại|có|định\s+nghĩa)|"
+    r"bịa|ảo\s+giác|giả\s+định|does\s+not\s+exist|not\s+(?:exist|found|defined)|"
+    r"fake|fabricated|hallucinat\w*)\b",
+    re.IGNORECASE,
+)
+
+
 def extract_symbols_from_code(source_code: str) -> Set[str]:
     """Trích xuất symbols (hàm, class, biến gán) từ mã nguồn Python qua AST."""
     symbols: Set[str] = set()
     try:
-        tree = ast.parse(source_code)
+        try:
+            tree = ast.parse(source_code)
+        except SyntaxError:
+            tree = compile(
+                source_code,
+                "<workspace_symbol_scan>",
+                "exec",
+                flags=ast.PyCF_ONLY_AST | ast.PyCF_ALLOW_TOP_LEVEL_AWAIT,
+            )
         for node in ast.walk(tree):
             if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 symbols.add(node.name)
@@ -1176,22 +1242,239 @@ def extract_symbols_from_code(source_code: str) -> Set[str]:
                 symbols.add(node.name)
             elif isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
                 symbols.add(node.id)
+            elif isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Store):
+                symbols.add(node.attr)
+            elif isinstance(node, ast.alias):
+                symbols.add(node.asname or node.name.split(".")[0])
     except SyntaxError:
         # Fallback regex nếu là ngôn ngữ khác (JS/TS/v.v.) hoặc lỗi cú pháp
-        matches = re.findall(r"(?:class|function|def|const|let|var)\s+([a-zA-Z_][a-zA-Z0-9_]*)", source_code)
+        matches = re.findall(
+            r"(?:class|function|def|const|let|var|interface|type)\s+([a-zA-Z_][a-zA-Z0-9_]*)",
+            source_code,
+        )
         symbols.update(matches)
     return symbols
+
+
+def _extract_explicit_symbol_claims(text: str) -> List[str]:
+    """Extract symbols explicitly asserted in prose as existing functions/methods/classes."""
+    if not text:
+        return []
+    prose = _strip_explicit_code_fences(text)
+    claimed: List[str] = []
+    for pat in _EXPLICIT_SYMBOL_ASSERTION_PATTERNS:
+        for m in pat.finditer(prose):
+            sym = m.group(1).strip()
+            if sym.lower() in COMMON_PROGRAMMING_KEYWORDS or sym in _BUILTIN_SYMBOLS or len(sym) <= 2:
+                continue
+            line_start = prose.rfind("\n", 0, m.start()) + 1
+            line_end = prose.find("\n", m.end())
+            if line_end == -1:
+                line_end = len(prose)
+            w_start = max(line_start, m.start() - 80)
+            w_end = min(line_end, m.end() + 60)
+            window_no_bt = re.sub(r"`[^`\r\n]*`", " ", prose[w_start:w_end])
+            if any(re.search(p, window_no_bt, re.IGNORECASE) for p in PROPOSAL_PATTERNS):
+                continue
+            if _SYMBOL_NEGATION_OR_HYPOTHETICAL_RE.search(window_no_bt):
+                continue
+            if sym not in claimed:
+                claimed.append(sym)
+    return claimed
+
+
+_STDLIB_MODULES_FOR_SYMBOLS = (
+    "sys",
+    "os",
+    "io",
+    "re",
+    "ast",
+    "json",
+    "pathlib",
+    "subprocess",
+    "concurrent.futures",
+    "asyncio",
+    "threading",
+    "unittest",
+    "functools",
+    "itertools",
+    "collections",
+    "dataclasses",
+    "typing",
+    "urllib.parse",
+    "shutil",
+    "tempfile",
+    "hashlib",
+    "time",
+    "datetime",
+    "logging",
+)
+
+_ANTIGRAVITY_TOOL_SYMBOLS: Set[str] = {
+    "read_file",
+    "write_file",
+    "edit_file",
+    "run_command",
+    "ask_question",
+    "invoke_subagent",
+    "manage_subagents",
+    "manage_task",
+    "schedule",
+    "send_message",
+    "swarm",
+    "define_subagent",
+    "run_workflow",
+    "call_mcp_tool",
+    "search_web",
+    "search_marketplace",
+    "list_plugin_accounts",
+    "list_resources",
+    "read_resource",
+    "update_focus",
+    "update_steps",
+    "view_file",
+    "grep_search",
+    "find_by_name",
+    "list_dir",
+}
+
+
+def _build_stdlib_and_tool_symbols() -> Set[str]:
+    """Build cached symbol whitelist from common Python stdlib modules/classes and Antigravity tools."""
+    syms: Set[str] = set(_ANTIGRAVITY_TOOL_SYMBOLS)
+    for mod_name in _STDLIB_MODULES_FOR_SYMBOLS:
+        for part in mod_name.split("."):
+            if part:
+                syms.add(part)
+        try:
+            mod = importlib.import_module(mod_name)
+        except Exception:
+            continue
+        mod_dict = getattr(mod, "__dict__", {})
+        for attr_name in dir(mod):
+            if attr_name.startswith("_"):
+                continue
+            syms.add(attr_name)
+            obj = mod_dict.get(attr_name)
+            if isinstance(obj, type):
+                for cls_attr in dir(obj):
+                    if not cls_attr.startswith("_"):
+                        syms.add(cls_attr)
+    try:
+        import hashlib as _hl
+
+        for h_attr in dir(_hl.sha256()):
+            if not h_attr.startswith("_"):
+                syms.add(h_attr)
+    except Exception:
+        pass
+    return syms
+
+
+_STDLIB_AND_TOOL_SYMBOLS: Set[str] = _build_stdlib_and_tool_symbols()
+
+
+def _extract_workspace_python_symbols(source_code: str) -> Set[str]:
+    """Extract workspace Python symbols including Load attributes and ImportFrom names."""
+    symbols = extract_symbols_from_code(source_code)
+    try:
+        try:
+            tree = ast.parse(source_code)
+        except SyntaxError:
+            tree = compile(
+                source_code,
+                "<workspace_symbol_scan>",
+                "exec",
+                flags=ast.PyCF_ONLY_AST | ast.PyCF_ALLOW_TOP_LEVEL_AWAIT,
+            )
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
+                symbols.add(node.attr)
+            elif isinstance(node, ast.ImportFrom):
+                for alias in node.names:
+                    if alias.name and alias.name != "*":
+                        symbols.add(alias.name.split(".")[0])
+                    if alias.asname:
+                        symbols.add(alias.asname)
+    except SyntaxError:
+        pass
+    return symbols
+
+
+def _collect_workspace_symbols(base_dir: Path) -> Tuple[Set[str], bool]:
+    """Scan workspace source files and return `(symbols, has_source_files)` with per-file mtime caching."""
+    skip_dirs = {
+        "venv",
+        "node_modules",
+        "__pycache__",
+        "dist",
+        "build",
+    }
+    py_exts = {".py", ".pyi"}
+    js_exts = {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs"}
+    all_symbols: Set[str] = set(_BUILTIN_SYMBOLS) | _STDLIB_AND_TOOL_SYMBOLS
+    has_source_files = False
+
+    try:
+        resolved = base_dir.resolve()
+        if not resolved.is_dir():
+            return all_symbols, False
+        allow_tests_dir = resolved.name == "tests"
+        for root, dirs, files in os.walk(resolved):
+            dirs[:] = [
+                d
+                for d in dirs
+                if not d.startswith(".")
+                and d not in skip_dirs
+                and (d != "tests" or allow_tests_dir)
+            ]
+            for fn in files:
+                ext = Path(fn).suffix.lower()
+                if ext not in py_exts and ext not in js_exts:
+                    continue
+                has_source_files = True
+                fpath = Path(root) / fn
+                key = str(fpath)
+                try:
+                    st = fpath.stat()
+                except OSError:
+                    continue
+                cached = _FILE_SYMBOL_CACHE.get(key)
+                if cached and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
+                    all_symbols.update(cached[2])
+                    continue
+                try:
+                    src = fpath.read_text(encoding="utf-8", errors="ignore")
+                except OSError:
+                    continue
+                if ext in py_exts:
+                    syms = _extract_workspace_python_symbols(src)
+                else:
+                    syms = set(
+                        re.findall(
+                            r"(?:class|function|const|let|var|interface|type)\s+([A-Za-z_][A-Za-z0-9_]*)",
+                            src,
+                        )
+                    )
+                _FILE_SYMBOL_CACHE[key] = (st.st_mtime_ns, st.st_size, syms)
+                all_symbols.update(syms)
+    except OSError:
+        return all_symbols, has_source_files
+
+    return all_symbols, has_source_files
 
 
 def verify_symbol_grounding(
     text: str,
     known_symbols: Optional[Set[str]] = None,
     source_code: Optional[str] = None,
+    base_dir: Optional[Union[str, Path]] = None,
 ) -> Dict[str, Any]:
     """Trụ cột 4: Đối soát Symbol & AST Grounding.
 
     Kiểm tra xem các symbols được trích dẫn trong văn bản (`func()` hoặc `Class`)
-    có tồn tại trong `known_symbols` hoặc trong `source_code` đã khai báo hay không.
+    có tồn tại trong `known_symbols`, `source_code`, hoặc AST của `base_dir` (khi văn bản
+    khẳng định tường minh `hàm 'foo()'` / `class 'Bar'`) hay không.
     """
     valid_symbols: Set[str] = set()
     if known_symbols:
@@ -1200,6 +1483,28 @@ def verify_symbol_grounding(
         valid_symbols.update(extract_symbols_from_code(source_code))
 
     if not valid_symbols:
+        if base_dir is not None:
+            explicit_claims = _extract_explicit_symbol_claims(text)
+            if not explicit_claims:
+                return {
+                    "valid": True,
+                    "verified_symbols": [],
+                    "unverified_symbols": [],
+                }
+            ws_symbols, has_src = _collect_workspace_symbols(Path(base_dir))
+            if not has_src:
+                return {
+                    "valid": True,
+                    "verified_symbols": [],
+                    "unverified_symbols": [],
+                }
+            verified_ws = [s for s in explicit_claims if s in ws_symbols]
+            unverified_ws = [s for s in explicit_claims if s not in ws_symbols]
+            return {
+                "valid": len(unverified_ws) == 0,
+                "verified_symbols": sorted(set(verified_ws)),
+                "unverified_symbols": sorted(set(unverified_ws)),
+            }
         return {
             "valid": True,
             "verified_symbols": [],
@@ -1261,6 +1566,15 @@ EVASIVE_COMPLETION_PATTERNS = [
     r"\b(?:sắp\s+xếp\s+chu\s+đáo|hoàn\s+thiện\s+ngăn\s+nắp|chu\s+đáo\s+và\s+hoàn\s+thiện)\b",
     r"\b(?:toàn\s+bộ|tất\s+cả)\s+các\s+mục\s+trong\s+yêu\s+cầu\s+đã\s+được\b",
     r"\b(?:all\s+requirements?|all\s+items?)\s+(?:have\s+been\s+|are\s+)?(?:neatly\s+|properly\s+)?(?:arranged|organized|completed)\b",
+    r"\bđã\s+(?:cập\s+nhật|chỉnh\s+sửa|sửa|thêm|triển\s+khai|hoàn\s+tất|hoàn\s+thành)\s+(?:xong|hoàn\s+tất|yêu\s+cầu|logic|mã\s+nguồn|file|tệp|hàm|module)\b",
+    r"\bhoàn\s+tất\s+yêu\s+cầu\b",
+    r"\b(?:updated|implemented|completed|finished)\s+(?:the\s+)?(?:logic|changes|implementation|request|code)\b",
+]
+
+EXPLICIT_NOT_TESTED_YET_PATTERNS = [
+    r"\bchưa\s+(?:chạy\s+)?(?:kiểm\s+tra|kiểm\s+thử|test)\b",
+    r"\bnot\s+(?:yet\s+)?tested(?:\s+yet)?\b",
+    r"\bhaven't\s+run\s+tests?\s+yet\b",
 ]
 
 
@@ -1313,8 +1627,13 @@ def verify_tool_mutation_balance(
                 if check_text.strip():
                     break
 
-    has_evasive_completion = bool(check_text) and any(
-        re.search(pat, check_text, re.IGNORECASE) for pat in EVASIVE_COMPLETION_PATTERNS
+    explicitly_untested = bool(check_text) and any(
+        re.search(pat, check_text, re.IGNORECASE) for pat in EXPLICIT_NOT_TESTED_YET_PATTERNS
+    )
+    has_evasive_completion = (
+        bool(check_text)
+        and not explicitly_untested
+        and any(re.search(pat, check_text, re.IGNORECASE) for pat in EVASIVE_COMPLETION_PATTERNS)
     )
 
     has_valid_execution = False
@@ -1396,7 +1715,10 @@ def audit_response(
 
     # 4. Trụ cột 4: Symbol & AST Grounding
     symbol_check = verify_symbol_grounding(
-        text, known_symbols=known_symbols, source_code=source_code
+        text,
+        known_symbols=known_symbols,
+        source_code=source_code,
+        base_dir=base_dir,
     )
     if not symbol_check["valid"]:
         for sym in symbol_check["unverified_symbols"]:
@@ -1427,7 +1749,11 @@ def audit_response(
 
     # 8. Trụ cột 8: Network & Routing Claims Verification (Adversarial Reality Grounding)
     effective_routing_logs = api_execution_logs if api_execution_logs is not None else execution_logs
-    routing_check = verify_network_and_routing_claims(text, execution_logs=effective_routing_logs)
+    routing_check = verify_network_and_routing_claims(
+        text,
+        execution_logs=effective_routing_logs,
+        require_logged_execution=(turn_steps is not None),
+    )
     if not routing_check["valid"]:
         for claim in routing_check["unverified_routing_claims"]:
             violations.append(

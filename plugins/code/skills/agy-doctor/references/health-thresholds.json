@@ -4,9 +4,9 @@
   "description": "Bảng ngưỡng tham chiếu tiêu chuẩn cho hệ thống chẩn đoán agy-doctor trên Antigravity 2.0",
   "version": "1.0.0",
   "context_budget": {
-    "gemini_md_max_bytes": 24576,
+    "gemini_md_max_bytes": 24000,
     "global_gemini_md_max_bytes": 8192,
-    "description": "Trần ngân sách quy chuẩn Always-on: GEMINI.md <= 24KB (24,576 bytes); global_gemini.md <= 8KB (8,192 bytes)."
+    "description": "Trần ngân sách quy chuẩn Always-on của Antigravity 2.0: GEMINI.md <= 24,000 bytes; global_gemini.md <= 8KB (8,192 bytes)."
   },
   "session_telemetry": {
     "green": {

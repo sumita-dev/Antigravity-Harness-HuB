@@ -15,7 +15,7 @@ def audit_code_files(paths: list[str]) -> list[str]:
             continue
         low = p.name.lower()
         if low.endswith(".py"):
-            is_workflow = any(part.lower() == "workflows" for part in p.parts)
+            is_workflow = any(part.lower() in ("workflows", "scratch") for part in p.parts)
             if is_workflow:
                 try:
                     src = p.read_text(encoding="utf-8")

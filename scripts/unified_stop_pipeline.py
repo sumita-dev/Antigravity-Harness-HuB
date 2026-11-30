@@ -22,20 +22,17 @@ from pathlib import Path
 import sys
 from typing import Any
 
-if hasattr(sys.stdout, "reconfigure"):
-    try:
-        sys.stdout.reconfigure(encoding="utf-8")
-    except Exception:
-        pass
-if hasattr(sys.stderr, "reconfigure"):
-    try:
-        sys.stderr.reconfigure(encoding="utf-8")
-    except Exception:
-        pass
-
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
+
+from scripts._hook_common import (  # noqa: E402
+    _should_defer_global_hook_to_workspace,
+    parse_transcript_with_hydration,
+    reconfigure_utf8_stdio,
+)
+
+reconfigure_utf8_stdio()
 
 from scripts import auto_harvest_global  # noqa: E402
 from scripts import enforce_anti_hallucination_hook  # noqa: E402
@@ -46,27 +43,8 @@ DEFAULT_MAX_RETRIES = 2
 
 
 def parse_transcript_once(transcript_path: Path | str) -> list[dict[str, Any]]:
-    """Parse transcript.jsonl into a list of step dictionaries once in memory."""
-    path = Path(transcript_path)
-    if not path.is_file():
-        return []
-
-    steps: list[dict[str, Any]] = []
-    try:
-        with open(path, "r", encoding="utf-8", errors="ignore") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    data = json.loads(line)
-                    if isinstance(data, dict):
-                        steps.append(data)
-                except Exception:
-                    continue
-    except Exception:
-        return []
-    return steps
+    """Parse transcript.jsonl into a list of step dictionaries once in memory (with full-log hydration)."""
+    return parse_transcript_with_hydration(transcript_path)
 
 
 class SingleTranscriptContext:
@@ -115,6 +93,9 @@ def run_unified_stop_pipeline(
 ) -> dict[str, str]:
     """Execute the unified stop hook pipeline in-process with a single transcript parse."""
     if not isinstance(payload, dict):
+        return {"decision": "allow"}
+
+    if _should_defer_global_hook_to_workspace(payload, __file__):
         return {"decision": "allow"}
 
     if payload.get("fullyIdle") is False:

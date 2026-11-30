@@ -67,7 +67,7 @@ from harness.validators.hallucination_detector import (
 )
 
 # Giới hạn dung lượng theo quy chuẩn kiến trúc
-MAX_GEMINI_BYTES = 24 * 1024       # 24,576 bytes
+MAX_GEMINI_BYTES = 24_000          # 24,000 bytes (Google Antigravity 2.0 per-file cap)
 MAX_GLOBAL_GEMINI_BYTES = 8 * 1024  # 8,192 bytes
 MAX_LEARNED_RULES_BYTES = 24_000    # 24,000 bytes (trần learned_code_rules.md toàn cục)
 MAX_SESSIONS_BYTES = 500 * 1024 * 1024  # 524,288,000 bytes (~500MB)

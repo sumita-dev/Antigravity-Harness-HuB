@@ -24,20 +24,19 @@ import re
 import sys
 from typing import Any
 
-if hasattr(sys.stdout, "reconfigure"):
-    try:
-        sys.stdout.reconfigure(encoding="utf-8")
-    except Exception:
-        pass
-if hasattr(sys.stderr, "reconfigure"):
-    try:
-        sys.stderr.reconfigure(encoding="utf-8")
-    except Exception:
-        pass
-
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
+
+from scripts._hook_common import (  # noqa: E402
+    _should_defer_global_hook_to_workspace,
+    is_subagent_message_step,
+    is_system_hook_feedback_step,
+    parse_transcript_with_hydration,
+    reconfigure_utf8_stdio,
+)
+
+reconfigure_utf8_stdio()
 
 from harness.validators.hallucination_detector import audit_response  # noqa: E402
 
@@ -96,12 +95,28 @@ NON_COMMAND_TOOL_NAMES = {
     "create_file",
     "patch_file",
     "apply_patch",
+    "append_file",
+    "create_directory",
+    "move_file",
+    "copy_file",
     "read_file",
+    "read_multiple_files",
+    "read_text_file",
+    "read_media_file",
     "view_file",
+    "view_file_outline",
+    "view_code_item",
     "list_dir",
+    "list_directory",
+    "list_directory_with_sizes",
+    "directory_tree",
     "find_by_name",
+    "search_files",
+    "get_file_info",
+    "list_allowed_directories",
     "grep_search",
     "search_web",
+    "browser_action",
     "ask_question",
     "send_message",
     "invoke_subagent",
@@ -209,27 +224,8 @@ def _parse_args_dict(raw_args: Any) -> dict[str, Any]:
 
 
 def parse_transcript(transcript_path: Path | str) -> list[dict[str, Any]]:
-    """Parse transcript.jsonl into a list of step dictionaries."""
-    path = Path(transcript_path)
-    if not path.is_file():
-        return []
-
-    steps: list[dict[str, Any]] = []
-    try:
-        with open(path, "r", encoding="utf-8", errors="ignore") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    data = json.loads(line)
-                    if isinstance(data, dict):
-                        steps.append(data)
-                except Exception:
-                    continue
-    except Exception:
-        return []
-    return steps
+    """Parse transcript.jsonl into a list of step dictionaries (hydrating truncated steps from transcript_full.jsonl)."""
+    return parse_transcript_with_hydration(transcript_path)
 
 
 def _is_genuine_user_step(step: dict[str, Any]) -> bool:
@@ -249,6 +245,30 @@ def _is_genuine_user_step(step: dict[str, Any]) -> bool:
     if source == "SYSTEM" or step_type in ("SYSTEM_MESSAGE", "EPHEMERAL_MESSAGE"):
         return False
     return step_type == "USER_INPUT" or source == "USER_EXPLICIT"
+
+
+def _qualifies_for_api_log(
+    tc_name: str,
+    cmd_str: str,
+    output_text: str = "",
+    explicit_ec: int | None = None,
+    explicit_status: int | None = None,
+) -> bool:
+    """Return True only when output comes from a verified command/probe execution rather than static file reads or unpaired GENERIC steps."""
+    norm_tool = tc_name.rsplit(":", 1)[-1].strip() if tc_name else ""
+    if norm_tool in NON_COMMAND_TOOL_NAMES:
+        return False
+    if norm_tool in COMMAND_TOOL_NAMES or bool(cmd_str):
+        return True
+    if norm_tool == "":
+        text = output_text or ""
+        return bool(
+            explicit_ec is not None
+            or explicit_status is not None
+            or "Command exited with code" in text
+            or "Command output:" in text
+        )
+    return True
 
 
 def _qualifies_for_verification_log(
@@ -337,7 +357,7 @@ def extract_turn_context_detailed(steps: list[dict[str, Any]]) -> dict[str, Any]
         sys_inst = str(step.get("system_instruction") or "")
 
         combined_meta = f"{content}\n{reason}\n{message}\n{sys_inst}"
-        if "[ESCALATED_HARD_STOP]" in combined_meta:
+        if is_system_hook_feedback_step(step) and "[ESCALATED_HARD_STOP]" in combined_meta:
             has_escalated_hard_stop = True
 
         is_planner = step_type == "PLANNER_RESPONSE" or role in ("assistant", "model")
@@ -399,6 +419,10 @@ def extract_turn_context_detailed(steps: list[dict[str, Any]]) -> dict[str, Any]
                     tc_name, cmd_str = (
                         pending_tool_calls[idx_r] if idx_r < len(pending_tool_calls) else ("", "")
                     )
+                    effective_tr_tool = (
+                        _clean_arg_val(tr.get("tool_name") or tr.get("name") or tr.get("tool") or "")
+                        or tc_name
+                    )
                     cmd_str = _clean_arg_val(
                         tr.get("command") or tr.get("CommandLine") or cmd_str
                     )
@@ -409,13 +433,30 @@ def extract_turn_context_detailed(steps: list[dict[str, Any]]) -> dict[str, Any]
                         if isinstance(tr_ec, int) and not isinstance(tr_ec, bool)
                         else None
                     )
-                    if cmd_str:
-                        api_chunks.append(cmd_str)
-                    if tr_out:
-                        api_chunks.append(tr_out)
-                    if explicit_ec == 0:
-                        api_chunks.append("Command exited with code 0")
-                    if _qualifies_for_verification_log(tc_name, cmd_str, tr_out, explicit_ec):
+                    raw_tr_status = tr.get("status_code") or tr.get("http_status")
+                    explicit_tr_status = (
+                        raw_tr_status
+                        if isinstance(raw_tr_status, int)
+                        and not isinstance(raw_tr_status, bool)
+                        and 100 <= raw_tr_status <= 599
+                        else None
+                    )
+                    if _qualifies_for_api_log(
+                        effective_tr_tool,
+                        cmd_str,
+                        output_text=tr_out,
+                        explicit_ec=explicit_ec,
+                        explicit_status=explicit_tr_status,
+                    ):
+                        if cmd_str:
+                            api_chunks.append(cmd_str)
+                        if tr_out:
+                            api_chunks.append(tr_out)
+                        if explicit_ec == 0:
+                            api_chunks.append("Command exited with code 0")
+                        if explicit_tr_status is not None:
+                            api_chunks.append(f"HTTP {explicit_tr_status}")
+                    if _qualifies_for_verification_log(effective_tr_tool, cmd_str, tr_out, explicit_ec):
                         if tr_out:
                             verification_chunks.append(tr_out)
                         if explicit_ec == 0:
@@ -424,18 +465,20 @@ def extract_turn_context_detailed(steps: list[dict[str, Any]]) -> dict[str, Any]
             continue
 
         combined_meta = f"{content}\n{reason}\n{message}"
-        if GUARD_MARKER in combined_meta:
-            retry_count += 1
-            continue
-
-        if any(m in combined_meta for m in OTHER_HOOK_MARKERS):
+        if is_system_hook_feedback_step(step):
+            if GUARD_MARKER in combined_meta:
+                retry_count += 1
             continue
 
         # SubAgent Reactive Wakeup or Antigravity 2.0 background run_command completions
         if step_type == "SYSTEM_MESSAGE" or source == "SYSTEM":
             if content.strip():
-                api_chunks.append(content.strip())
-                is_bg_task_completion = bool(BG_TASK_COMPLETION_RE.search(content))
+                is_sub_msg = is_subagent_message_step(step)
+                is_bg_task_completion = (not is_sub_msg) and bool(
+                    BG_TASK_COMPLETION_RE.search(content)
+                )
+                if is_sub_msg or is_bg_task_completion:
+                    api_chunks.append(content.strip())
                 if is_bg_task_completion and not NON_ZERO_EXIT_RE.search(content):
                     if CANONICAL_TEST_PASS_RE.search(content) or (
                         SUBAGENT_EXIT_ZERO_RE.search(content)
@@ -444,7 +487,7 @@ def extract_turn_context_detailed(steps: list[dict[str, Any]]) -> dict[str, Any]
                         verification_chunks.append(content.strip())
                         verification_chunks.append("Command exited with code 0")
                 elif (
-                    "[Message]" in content
+                    is_sub_msg
                     and VERIFICATION_RUNNER_RE.search(content)
                     and (
                         CANONICAL_TEST_PASS_RE.search(content)
@@ -468,19 +511,40 @@ def extract_turn_context_detailed(steps: list[dict[str, Any]]) -> dict[str, Any]
                 tc_name, cmd_str = (
                     pending_tool_calls[idx_r] if idx_r < len(pending_tool_calls) else ("", "")
                 )
+                effective_tr_tool = (
+                    _clean_arg_val(tr.get("tool_name") or tr.get("name") or tr.get("tool") or "")
+                    or tc_name
+                )
                 cmd_str = _clean_arg_val(tr.get("command") or tr.get("CommandLine") or cmd_str)
                 tr_out = str(tr.get("content") or tr.get("output") or "").strip()
                 tr_ec = tr.get("exit_code") if "exit_code" in tr else tr.get("returncode")
                 explicit_ec = (
                     int(tr_ec) if isinstance(tr_ec, int) and not isinstance(tr_ec, bool) else None
                 )
-                if cmd_str:
-                    api_chunks.append(cmd_str)
-                if tr_out:
-                    api_chunks.append(tr_out)
-                if explicit_ec == 0:
-                    api_chunks.append("Command exited with code 0")
-                if _qualifies_for_verification_log(tc_name, cmd_str, tr_out, explicit_ec):
+                raw_tr_status = tr.get("status_code") or tr.get("http_status")
+                explicit_tr_status = (
+                    raw_tr_status
+                    if isinstance(raw_tr_status, int)
+                    and not isinstance(raw_tr_status, bool)
+                    and 100 <= raw_tr_status <= 599
+                    else None
+                )
+                if _qualifies_for_api_log(
+                    effective_tr_tool,
+                    cmd_str,
+                    output_text=tr_out,
+                    explicit_ec=explicit_ec,
+                    explicit_status=explicit_tr_status,
+                ):
+                    if cmd_str:
+                        api_chunks.append(cmd_str)
+                    if tr_out:
+                        api_chunks.append(tr_out)
+                    if explicit_ec == 0:
+                        api_chunks.append("Command exited with code 0")
+                    if explicit_tr_status is not None:
+                        api_chunks.append(f"HTTP {explicit_tr_status}")
+                if _qualifies_for_verification_log(effective_tr_tool, cmd_str, tr_out, explicit_ec):
                     if tr_out:
                         verification_chunks.append(tr_out)
                     if explicit_ec == 0:
@@ -496,6 +560,8 @@ def extract_turn_context_detailed(steps: list[dict[str, Any]]) -> dict[str, Any]
 
         step_text = "\n".join(step_chunks)
         tc_name, cmd_str = _pop_matching_pending_call(pending_tool_calls, step_text)
+        step_tool_name = _clean_arg_val(step.get("tool_name") or step.get("name") or step.get("tool") or "").rsplit(":", 1)[-1].strip()
+        effective_step_tool = step_tool_name or tc_name
         step_cmd = _clean_arg_val(step.get("command") or step.get("CommandLine") or "")
         if step_cmd:
             cmd_str = step_cmd
@@ -505,25 +571,37 @@ def extract_turn_context_detailed(steps: list[dict[str, Any]]) -> dict[str, Any]
         explicit_ec = (
             int(raw_ec) if isinstance(raw_ec, int) and not isinstance(raw_ec, bool) else None
         )
+        raw_status_code = step.get("status_code") or step.get("http_status")
+        explicit_status = (
+            raw_status_code
+            if isinstance(raw_status_code, int)
+            and not isinstance(raw_status_code, bool)
+            and 100 <= raw_status_code <= 599
+            else None
+        )
 
-        if cmd_str:
-            api_chunks.append(cmd_str)
-        if step_text:
-            api_chunks.append(step_text)
-        if explicit_ec == 0:
-            api_chunks.append("Command exited with code 0")
+        if _qualifies_for_api_log(
+            effective_step_tool,
+            cmd_str,
+            output_text=step_text,
+            explicit_ec=explicit_ec,
+            explicit_status=explicit_status,
+        ):
+            if cmd_str:
+                api_chunks.append(cmd_str)
+            if step_text:
+                api_chunks.append(step_text)
+            if explicit_ec == 0:
+                api_chunks.append("Command exited with code 0")
 
-        status_code = step.get("status_code") or step.get("http_status")
-        if isinstance(status_code, int) and 100 <= status_code <= 599:
-            api_chunks.append(f"HTTP {status_code}")
+            if explicit_status is not None:
+                api_chunks.append(f"HTTP {explicit_status}")
 
-        if _qualifies_for_verification_log(tc_name, cmd_str, step_text, explicit_ec):
+        if _qualifies_for_verification_log(effective_step_tool, cmd_str, step_text, explicit_ec):
             if step_text:
                 verification_chunks.append(step_text)
             if explicit_ec == 0:
                 verification_chunks.append("Command exited with code 0")
-
-        step_tool_name = _clean_arg_val(step.get("tool_name") or step.get("name") or step.get("tool") or "").rsplit(":", 1)[-1].strip()
         if step_tool_name in MUTATION_TOOL_NAMES:
             tc_args = _parse_args_dict(step.get("args") or step.get("arguments") or step.get("input") or step.get("parameters") or {})
             target_path = _clean_arg_val(
@@ -652,6 +730,9 @@ def evaluate_hook_payload(
 ) -> dict[str, str]:
     """Evaluate an Antigravity Stop hook JSON payload dictionary."""
     if not isinstance(payload, dict):
+        return {"decision": "allow"}
+
+    if _should_defer_global_hook_to_workspace(payload, __file__):
         return {"decision": "allow"}
 
     if payload.get("fullyIdle") is False:

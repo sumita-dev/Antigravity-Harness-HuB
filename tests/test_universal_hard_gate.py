@@ -62,7 +62,7 @@ class TestUniversalHardGate(unittest.TestCase):
         bad_py.write_text("def foo():\n    return 1\n", encoding="utf-8")
         rc, out = run_hook(ENFORCER, self._base_payload())
         self.assertEqual(rc, 0)
-        self.assertEqual(out, {})
+        self.assertEqual(out, {"decision": "allow"})
 
     def test_2_markdown_gate_blocks_broken_local_link(self):
         md_file = self.tmp_path / "report.md"
@@ -109,10 +109,10 @@ class TestUniversalHardGate(unittest.TestCase):
         _, out2 = run_hook(ENFORCER, self._base_payload())
         self.assertEqual(out2.get("decision"), "continue")
         _, out3 = run_hook(ENFORCER, self._base_payload())
-        self.assertEqual(out3, {})
+        self.assertEqual(out3, {"decision": "allow"})
 
     def test_5_p0_fully_idle_false_ignored_md_and_workflows_top_level_await(self):
-        # fullyIdle=False must return {} immediately without blocking
+        # fullyIdle=False must return {"decision": "allow"} immediately without blocking
         bad_py = self.tmp_path / "broken_idle.py"
         bad_py.write_text("def broken(:\n    pass\n", encoding="utf-8")
         p_track = self._base_payload()
@@ -123,7 +123,7 @@ class TestUniversalHardGate(unittest.TestCase):
         p_not_idle["fullyIdle"] = False
         rc, out = run_hook(ENFORCER, p_not_idle)
         self.assertEqual(rc, 0)
-        self.assertEqual(out, {})
+        self.assertEqual(out, {"decision": "allow"})
 
         # Markdown inside brain/scratch/wiki/memory must be ignored by gate_tracker
         scratch_md = self.tmp_path / "scratch" / "draft.md"
@@ -138,7 +138,7 @@ class TestUniversalHardGate(unittest.TestCase):
         p_md_stop["conversationId"] = "test-gate-md-exempt"
         rc, out_md = run_hook(ENFORCER, p_md_stop)
         self.assertEqual(rc, 0)
-        self.assertEqual(out_md, {})
+        self.assertEqual(out_md, {"decision": "allow"})
 
         # workflows/*.py with top-level await must pass audit_code
         wf_py = self.tmp_path / "workflows" / "sample_wf.py"
@@ -153,7 +153,7 @@ class TestUniversalHardGate(unittest.TestCase):
         p_wf_stop["conversationId"] = "test-gate-wf"
         rc, out_wf = run_hook(ENFORCER, p_wf_stop)
         self.assertEqual(rc, 0)
-        self.assertEqual(out_wf, {})
+        self.assertEqual(out_wf, {"decision": "allow"})
 
 
 if __name__ == "__main__":

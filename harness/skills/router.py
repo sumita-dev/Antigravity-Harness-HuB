@@ -34,7 +34,7 @@ def _discover_default_skill_dirs() -> tuple[Path, ...]:
 
 DEFAULT_SKILL_DIRS = _discover_default_skill_dirs()
 
-# Dùng khi không khớp skill cụ thể nào (tránh từ trần 'content'/'seo' làm lệch prompt dev sang marketing)
+# Dùng khi không khớp skill cụ thể nào (tránh từ trần 'content'/'seo'/'story'/'traffic'/'offer'/'kênh' làm lệch prompt dev sang marketing)
 MARKETING_HINTS = (
     "marketing",
     "sale",
@@ -42,24 +42,60 @@ MARKETING_HINTS = (
     "content marketing",
     "content bán hàng",
     "bài content",
-    "story",
+    "story bán hàng",
+    "story thương hiệu",
+    "kể chuyện bán hàng",
     "ads",
+    "chạy ads",
+    "chiến dịch",
     "bài viết seo",
     "tối ưu seo",
     "chuẩn seo",
+    "làm seo",
     "facebook",
     "youtube",
     "quảng cáo",
-    "offer",
-    "kênh",
-    "traffic",
+    "offer bán hàng",
+    "tạo offer",
+    "làm offer",
+    "xây kênh",
+    "kênh tiktok",
+    "kênh youtube",
+    "kênh facebook",
+    "kéo traffic",
+    "tăng traffic",
     "viết bài",
     "bóc phốt",
     "caption",
 )
 
+# Explicit marketing terms that must NOT be suppressed even when technical dev nouns (e.g. backend/API) appear in the subject.
+_EXPLICIT_MARKETING_HINTS = (
+    "marketing",
+    "quảng cáo",
+    "chiến dịch",
+    "viết bài",
+    "bán hàng",
+    "bóc phốt",
+    "bài viết seo",
+    "tối ưu seo",
+    "chuẩn seo",
+    "làm seo",
+    "content marketing",
+    "content bán hàng",
+    "story bán hàng",
+    "offer bán hàng",
+    "chạy ads",
+)
+
 _TECHNICAL_CONTENT_HEADERS_RE = re.compile(
     r"\bcontent-(?:type|length|disposition|encoding|language|location|range|security-policy|transfer-encoding)\b",
+    re.IGNORECASE,
+)
+
+_TECHNICAL_DEV_CONTEXT_RE = re.compile(
+    r"\b(?:endpoint|api|jwt|fastapi|proxy|server|webrtc|sdp|typescript|redis|"
+    r"pub/sub|microservice|user\s+story|socket|backend|frontend|database|sql)\b",
     re.IGNORECASE,
 )
 
@@ -180,8 +216,12 @@ class SkillRouter:
 
         hint_text = _TECHNICAL_CONTENT_HEADERS_RE.sub(" ", text)
         hint_ascii = _strip_vietnamese_diacritics(hint_text)
-        if any(_keyword_matches(w, hint_text, hint_ascii) for w in MARKETING_HINTS):
-            return None, "marketing"
+        has_explicit_marketing = any(
+            _keyword_matches(w, hint_text, hint_ascii) for w in _EXPLICIT_MARKETING_HINTS
+        )
+        if has_explicit_marketing or not _TECHNICAL_DEV_CONTEXT_RE.search(text):
+            if any(_keyword_matches(w, hint_text, hint_ascii) for w in MARKETING_HINTS):
+                return None, "marketing"
 
         return None, "app"
 

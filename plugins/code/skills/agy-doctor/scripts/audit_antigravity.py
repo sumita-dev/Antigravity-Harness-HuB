@@ -53,7 +53,7 @@ def find_repo_root(start_dir: Optional[Path] = None) -> Path:
 
 
 # Bảng ngưỡng mặc định (chuẩn Antigravity 2.0 & Harness)
-MAX_GEMINI_BYTES = 24 * 1024  # 24,576 bytes (24KB)
+MAX_GEMINI_BYTES = 24_000  # 24,000 bytes (Google Antigravity 2.0 rules.md per-file cap)
 MAX_GLOBAL_GEMINI_BYTES = 8 * 1024  # 8,192 bytes (8KB)
 TRANSCRIPT_YELLOW_BYTES = 600 * 1024  # 600 KB
 TRANSCRIPT_RED_BYTES = 1024 * 1024  # 1 MB
@@ -485,8 +485,9 @@ class AntigravityDoctor:
                 )
             )
 
-        # 2.5 Kiểm tra trùng lặp quy tắc giữa Global Scope và Workspace Scope
+        # 2.5 Kiểm tra trùng lặp quy tắc & hooks giữa Global Scope và Workspace Scope
         items.append(self.audit_cross_scope_rule_duplication())
+        items.append(self.audit_cross_scope_hook_duplication())
 
         worst = "OPTIMAL"
         for it in items:
@@ -609,6 +610,75 @@ class AntigravityDoctor:
                 name="cross_scope_rule_duplication",
                 status="OBSERVE",
                 message=f"Lỗi khi đối soát quy tắc Global và Workspace: {exc}",
+            )
+
+    def audit_cross_scope_hook_duplication(
+        self, global_config_dir: Optional[Path] = None
+    ) -> HealthCheckItem:
+        """Đối soát `.agents/hooks.json` và `~/.gemini/config/hooks.json` chống chạy nhân đôi x2."""
+        g_dir = self.resolve_global_config_dir(global_config_dir)
+        if not g_dir or not g_dir.exists() or g_dir == self.repo_dir.resolve():
+            return HealthCheckItem(
+                name="cross_scope_hook_duplication",
+                status="OPTIMAL",
+                message="Hooks Global/Workspace không xung đột (chỉ vận hành trên một scope).",
+            )
+
+        ws_hooks = self.repo_dir / ".agents" / "hooks.json"
+        gl_hooks = g_dir / "hooks.json"
+        if not ws_hooks.is_file() or not gl_hooks.is_file():
+            return HealthCheckItem(
+                name="cross_scope_hook_duplication",
+                status="OPTIMAL",
+                message="Hooks phân tách đơn nhất (chỉ tồn tại ở Global hoặc Workspace Scope).",
+            )
+
+        try:
+            ws_data = json.loads(ws_hooks.read_text(encoding="utf-8", errors="replace"))
+            gl_data = json.loads(gl_hooks.read_text(encoding="utf-8", errors="replace"))
+            ws_keys = {k for k in (ws_data.keys() if isinstance(ws_data, dict) else ()) if not k.startswith("$")}
+            gl_keys = {k for k in (gl_data.keys() if isinstance(gl_data, dict) else ()) if not k.startswith("$")}
+            overlap = sorted(ws_keys & gl_keys)
+            if not overlap:
+                return HealthCheckItem(
+                    name="cross_scope_hook_duplication",
+                    status="OPTIMAL",
+                    message="Không có nhóm hook trùng tên giữa Global và Workspace.",
+                )
+
+            gl_router = g_dir / "scripts" / "auto_skill_router_hook.py"
+            gl_common = g_dir / "scripts" / "_hook_common.py"
+            has_guard = (
+                gl_router.is_file()
+                and gl_common.is_file()
+                and "_should_defer_global_hook_to_workspace"
+                in gl_router.read_text(encoding="utf-8", errors="replace")
+            )
+            if has_guard:
+                return HealthCheckItem(
+                    name="cross_scope_hook_duplication",
+                    status="OPTIMAL",
+                    message=(
+                        f"Global & Workspace cùng đăng ký {overlap} nhưng đã kích hoạt chốt chặn "
+                        "_should_defer_global_hook_to_workspace chống chạy trùng x2."
+                    ),
+                    metric=f"{len(overlap)} guarded",
+                )
+            return HealthCheckItem(
+                name="cross_scope_hook_duplication",
+                status="ATTENTION",
+                message=(
+                    f"ERR_DUPLICATE_HOOKS_ACROSS_SCOPES: Trùng nhóm hook {overlap} giữa Global và Workspace "
+                    "nhưng thiếu _should_defer_global_hook_to_workspace (nguy cơ chạy nhân đôi x2)!"
+                ),
+                metric=f"{len(overlap)} unguarded",
+                advisory="[ADVISORY] Đồng bộ scripts/_hook_common.py và các hook scripts từ workspace sang ~/.gemini/config/scripts/.",
+            )
+        except Exception as exc:
+            return HealthCheckItem(
+                name="cross_scope_hook_duplication",
+                status="OBSERVE",
+                message=f"Lỗi khi đối soát hooks Global và Workspace: {exc}",
             )
 
     def fix_cross_scope_rule_duplication(

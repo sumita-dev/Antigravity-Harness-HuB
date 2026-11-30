@@ -19,20 +19,17 @@ import re
 import sys
 from typing import Any
 
-if hasattr(sys.stdout, "reconfigure"):
-    try:
-        sys.stdout.reconfigure(encoding="utf-8")
-    except Exception:
-        pass
-if hasattr(sys.stderr, "reconfigure"):
-    try:
-        sys.stderr.reconfigure(encoding="utf-8")
-    except Exception:
-        pass
-
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
+
+from scripts._hook_common import (  # noqa: E402
+    _should_defer_global_hook_to_workspace,
+    is_genuine_user_step,
+    reconfigure_utf8_stdio,
+)
+
+reconfigure_utf8_stdio()
 
 from harness.skills.router import SkillLoader, SkillRouter  # noqa: E402
 
@@ -41,6 +38,12 @@ ROUTER_MARKER = "[AUTO-SKILL-ROUTER]"
 DEFAULT_MAKER_MODEL = "inherit"
 DEFAULT_CRITIC_MODEL = "inherit"
 DEFAULT_QA_MODEL = "flash"
+ALLOWED_SUBAGENT_MODELS = frozenset({"inherit", "flash_lite", "flash", "pro"})
+
+USER_REQUEST_TAG_RE = re.compile(
+    r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>",
+    re.DOTALL | re.IGNORECASE,
+)
 
 READONLY_STRICT_RE = re.compile(
     r"(?:không\s+sửa\s+code|khong\s+sua\s+code|chỉ\s+đọc|chi\s+doc|chỉ\s+xem|chỉ\s+phân\s+tích|"
@@ -57,6 +60,69 @@ MUTATION_INTENT_RE = re.compile(
     r"\bimplement\b|\bbuild\b|\bfix\b|\brefactor\b|\bcreate\b|\bwrite\b|\bupdate\b|\bpatch\b)",
     re.IGNORECASE,
 )
+
+
+def _extract_clean_user_input(raw_input: str) -> str:
+    """Extract inner `<USER_REQUEST>` content if wrapped by Antigravity system tags."""
+    text = (raw_input or "").strip()
+    if not text:
+        return ""
+    m = USER_REQUEST_TAG_RE.search(text)
+    if m:
+        return m.group(1).strip()
+    return text
+
+
+def _sanitize_subagent_model(raw_model: Any, default: str = DEFAULT_MAKER_MODEL) -> str:
+    """Map arbitrary runtime `modelName` values (e.g. 'auto', 'gemini-4-carbon-high') safely into invoke_subagent's enum."""
+    if not raw_model:
+        return default
+    cand = str(raw_model).strip().lower()
+    if cand in ALLOWED_SUBAGENT_MODELS:
+        return cand
+    return default
+
+
+def _transcript_already_has_router_in_current_turn(transcript_path: Any) -> bool:
+    """Return True if transcript already contains `[AUTO-SKILL-ROUTER]` after the last genuine `USER_INPUT`."""
+    if not transcript_path or not isinstance(transcript_path, str):
+        return False
+    p = Path(transcript_path)
+    if not p.is_file():
+        return False
+    try:
+        steps: list[dict[str, Any]] = []
+        with open(p, "r", encoding="utf-8", errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    data = json.loads(line)
+                    if isinstance(data, dict):
+                        steps.append(data)
+                except Exception:
+                    continue
+    except OSError:
+        return False
+
+    if not steps:
+        return False
+
+    last_user_idx = -1
+    for idx, step in enumerate(steps):
+        if is_genuine_user_step(step):
+            last_user_idx = idx
+
+    trailing = steps[last_user_idx + 1 :] if last_user_idx >= 0 else steps
+    for step in trailing:
+        s_type = str(step.get("type") or "")
+        s_src = str(step.get("source") or "")
+        if s_type == "SYSTEM_MESSAGE" or s_src in ("SYSTEM", "SYSTEM_SDK") or "systemMessage" in step:
+            blob = json.dumps(step, ensure_ascii=False)
+            if ROUTER_MARKER in blob:
+                return True
+    return False
 
 
 def _is_readonly_or_audit_prompt(user_input: str) -> bool:
@@ -80,7 +146,10 @@ def resolve_triad_spec(
     qa_model: str = DEFAULT_QA_MODEL,
 ) -> str:
     """Return the mandatory SubAgent Triad & Model Tiering specification for the routed branch."""
-    maker = (maker_model or os.environ.get("ANTIGRAVITY_MAKER_MODEL") or DEFAULT_MAKER_MODEL).strip()
+    maker = _sanitize_subagent_model(
+        maker_model or os.environ.get("ANTIGRAVITY_MAKER_MODEL"),
+        default=DEFAULT_MAKER_MODEL,
+    )
     if branch == "marketing":
         return f"Web Researcher ({maker}) -> Creator ({maker}) -> Compliance Critic ({critic_model})"
     if skill == "app":
@@ -104,9 +173,10 @@ def route_user_prompt(
     maker_model: str | None = None,
 ) -> dict[str, Any]:
     """Route a user prompt to (skill, branch, skill_path, triad_spec)."""
+    clean_input = _extract_clean_user_input(user_input)
     r = router or SkillRouter()
     l = loader or SkillLoader()
-    matched_skill, branch = r.route(user_input)
+    matched_skill, branch = r.route(clean_input)
     skill_path = l.find_skill_path(matched_skill) if matched_skill else None
     normalized_path = Path(skill_path).as_posix() if skill_path else None
     triad_spec = resolve_triad_spec(branch, matched_skill, maker_model=maker_model)
@@ -153,6 +223,9 @@ def evaluate_pre_invocation_payload(
     if not isinstance(payload, dict):
         return empty_response
 
+    if _should_defer_global_hook_to_workspace(payload, __file__):
+        return empty_response
+
     raw_inv = payload.get("invocationNum")
     if raw_inv is not None:
         try:
@@ -166,17 +239,21 @@ def evaluate_pre_invocation_payload(
         if (is_zero_based and inv_num >= 1) or (not is_zero_based and inv_num > 1):
             return empty_response
 
-    user_input = str(payload.get("lastUserInput") or "").strip()
+    if _transcript_already_has_router_in_current_turn(payload.get("transcriptPath")):
+        return empty_response
+
+    user_input = _extract_clean_user_input(str(payload.get("lastUserInput") or ""))
     if not user_input:
         return empty_response
 
-    resolved_maker_model = (
+    raw_maker_candidate = (
         maker_model
         or payload.get("makerModel")
         or payload.get("maker_model")
         or payload.get("modelName")
         or payload.get("model")
     )
+    resolved_maker_model = _sanitize_subagent_model(raw_maker_candidate, default=DEFAULT_MAKER_MODEL)
     route_info = route_user_prompt(
         user_input,
         router=router,

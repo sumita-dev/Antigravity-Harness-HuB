@@ -28,6 +28,7 @@ Enforces Chief Orchestrator coordination invariants at Stop time using pure Pyth
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import os
 from pathlib import Path
@@ -36,18 +37,20 @@ import sys
 from typing import Any
 import urllib.parse
 
-if hasattr(sys.stdout, "reconfigure"):
-    try:
-        sys.stdout.reconfigure(encoding="utf-8")
-    except Exception:
-        pass
-if hasattr(sys.stderr, "reconfigure"):
-    try:
-        sys.stderr.reconfigure(encoding="utf-8")
-    except Exception:
-        pass
-
 REPO_ROOT = Path(__file__).resolve().parent.parent
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from scripts._hook_common import (  # noqa: E402
+    _should_defer_global_hook_to_workspace,
+    extract_message_sender,
+    is_subagent_message_step,
+    is_system_hook_feedback_step,
+    parse_transcript_with_hydration,
+    reconfigure_utf8_stdio,
+)
+
+reconfigure_utf8_stdio()
 
 GUARD_MARKER = "[TRIAD-PROCESS-GATE]"
 OTHER_HOOK_MARKERS = (
@@ -96,6 +99,23 @@ SUBAGENT_HEADER_MARKERS = (
     "Role: Content Creator (Maker).",
 )
 
+ANCHORED_USER_SUBAGENT_PREFIXES = (
+    "# FIXED PREFIX:",
+    "<subagent_reminder>",
+    "SYSTEM INVARIANTS & ROLE SPECIFICATION",
+    "Role: App Builder (Maker)",
+    "Role: Content Creator (Maker)",
+    "Role: Code Critic",
+    "Role: QA Auditor",
+    "Role: Compliance Critic",
+    "Role: Web Researcher",
+)
+
+USER_REQUEST_BLOCK_RE = re.compile(
+    r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>",
+    re.IGNORECASE | re.DOTALL,
+)
+
 REPORT_PATH_KV_RE = re.compile(
     r"(?i)\b(?:report_path|report|báo\s*cáo)\s*[:=]\s*[`\"']?([^\s`\"'\r\n]+(?:\.md|\.json|\.txt|\.log|\.html|\.csv))[`\"']?"
 )
@@ -133,7 +153,14 @@ E2E_CRITIC_RE = re.compile(
     re.IGNORECASE,
 )
 APP_MAKER_RE = re.compile(
-    r"\b(?:builder|maker|coder|implementer|developer|e2e[\s_-]*engineer)\b",
+    r"\b(?:builder|maker|coder|implementer|developer|e2e[\s_-]*engineer|"
+    r"(?:(?:software|backend|frontend|fullstack|full[\s_-]*stack|app|systems?|platform|devops|ml|ai|data|security|core|lead|principal|senior)[\s_-]+)?engineer)\b",
+    re.IGNORECASE,
+)
+SUBAGENT_MUTATION_REPORT_RE = re.compile(
+    r"\b(?:edited|modified|wrote|updated|implemented|patched|created|"
+    r"đã\s+(?:sửa|chỉnh\s+sửa|cập\s+nhật|tạo|viết))\b[^\r\n]{0,120}"
+    r"\b(?:files?|tệp|modules?|\.(?:py|ts|tsx|js|jsx|go|rs|java|cs))\b",
     re.IGNORECASE,
 )
 # Excludes Design_Reviewer and Content_Critic to prevent App Triad bypass
@@ -242,27 +269,8 @@ def _normalize_tool_name(raw_name: Any) -> str:
 
 
 def parse_transcript(transcript_path: Path | str) -> list[dict[str, Any]]:
-    """Parse transcript.jsonl into a list of step dictionaries."""
-    path = Path(transcript_path)
-    if not path.is_file():
-        return []
-
-    steps: list[dict[str, Any]] = []
-    try:
-        with open(path, "r", encoding="utf-8", errors="ignore") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    data = json.loads(line)
-                    if isinstance(data, dict):
-                        steps.append(data)
-                except Exception:
-                    continue
-    except Exception:
-        return []
-    return steps
+    """Parse transcript.jsonl into a list of step dictionaries (hydrating truncated steps from transcript_full.jsonl)."""
+    return parse_transcript_with_hydration(transcript_path)
 
 
 def _is_genuine_user_step(step: dict[str, Any]) -> bool:
@@ -329,7 +337,10 @@ def is_subagent_session(
         elif s_type == "USER_INPUT" or s_source == "USER_EXPLICIT":
             if not checked_user:
                 checked_user = True
-                if any(m in s_content for m in SUBAGENT_HEADER_MARKERS):
+                m_req = USER_REQUEST_BLOCK_RE.search(s_content)
+                inner_user = m_req.group(1) if m_req else s_content
+                trimmed_user = inner_user.lstrip()
+                if any(trimmed_user.startswith(pref) for pref in ANCHORED_USER_SUBAGENT_PREFIXES):
                     return True
 
     return False
@@ -466,6 +477,23 @@ def _step_text(step: dict[str, Any]) -> str:
     return "\n".join(chunks)
 
 
+_SPAWN_JSON_RE = re.compile(
+    r"Created\s+the\s+following\s+subagent\s*:\s*(\{.*?\})",
+    re.DOTALL | re.IGNORECASE,
+)
+_CONV_ID_KV_RE = re.compile(
+    r'(?:"conversationId"|conversationId)\s*[:=]\s*["\']?([A-Za-z0-9._-]+)["\']?',
+    re.IGNORECASE,
+)
+_SPAWN_INLINE_ID_RE = re.compile(
+    r"Created\s+the\s+following\s+subagent\s*:\s*(?:id\s*=\s*)?([A-Za-z0-9._-]+)",
+    re.IGNORECASE,
+)
+_READ_FILE_HEADER_RE = re.compile(
+    r"(?:^|\n)\s*(?:Showing lines |Partial read \()",
+)
+
+
 def _is_spawn_ack_text(text: str) -> bool:
     low = text.lower()
     return (
@@ -474,20 +502,79 @@ def _is_spawn_ack_text(text: str) -> bool:
     )
 
 
-def _has_wakeup_message_after(turn_steps: list[dict[str, Any]], inv_idx: int) -> bool:
+def _extract_spawn_conversation_ids(
+    container: dict[str, Any],
+    text: str,
+    *,
+    is_embedded: bool = False,
+) -> list[str]:
+    """Extract normalized SubAgent conversationId(s) from spawn acknowledgement output."""
+    found: list[str] = []
+
+    def _add(raw_id: str) -> None:
+        cleaned = raw_id.strip().rstrip(".").lower()
+        if cleaned and cleaned not in ("id", "none", "null") and cleaned not in found:
+            found.append(cleaned)
+
+    direct = _clean_arg_val(container.get("conversationId") or container.get("conversation_id"))
+    if direct:
+        _add(direct)
+
+    if not text or (not is_embedded and _READ_FILE_HEADER_RE.search(text)):
+        return found
+
+    for match in _SPAWN_JSON_RE.finditer(text):
+        try:
+            obj = json.loads(match.group(1))
+        except Exception:
+            obj = None
+        if isinstance(obj, dict):
+            cid = _clean_arg_val(obj.get("conversationId") or obj.get("conversation_id"))
+            if cid:
+                _add(cid)
+
+    if not found:
+        for match in _CONV_ID_KV_RE.finditer(text):
+            _add(match.group(1))
+
+    if not found and "created the following subagent" in text.lower():
+        for match in _SPAWN_INLINE_ID_RE.finditer(text):
+            _add(match.group(1))
+
+    return found
+
+
+def _has_wakeup_message_after(
+    turn_steps: list[dict[str, Any]],
+    inv_idx: int,
+    *,
+    expected_sender: str | None = None,
+) -> bool:
     """Return True if a SubAgent Reactive Wakeup SYSTEM_MESSAGE arrives after `inv_idx`."""
+    target_sender = expected_sender.strip().lower() if expected_sender else ""
     for step in turn_steps[inv_idx + 1 :]:
-        s_type = str(step.get("type") or "")
-        s_source = str(step.get("source") or "")
-        s_content = str(step.get("content") or "")
-        if (s_type == "SYSTEM_MESSAGE" or s_source == "SYSTEM") and "[Message]" in s_content:
-            if not any(m in s_content for m in OTHER_HOOK_MARKERS):
-                return True
+        if not is_subagent_message_step(step):
+            continue
+        if target_sender:
+            sender = extract_message_sender(str(step.get("content") or ""))
+            if sender and sender != target_sender:
+                continue
+        return True
     return False
 
 
-def _is_invocation_awaiting_wakeup(turn_steps: list[dict[str, Any]], inv_idx: int) -> bool:
+def _is_invocation_awaiting_wakeup(
+    turn_steps: list[dict[str, Any]],
+    inv_idx: int,
+    inv_seq: int = 0,
+    *,
+    expected_sender: str | None = None,
+    last_kill_pos: tuple[int, int] = (-1, -1),
+) -> bool:
     """Determine if an `invoke_subagent` call at `inv_idx` is still awaiting Reactive Wakeup."""
+    if last_kill_pos > (inv_idx, inv_seq):
+        return False
+
     inv_step = turn_steps[inv_idx]
     embedded = inv_step.get("tool_results") or inv_step.get("tool_responses")
     has_embedded_result = isinstance(embedded, list) and len(embedded) > 0
@@ -511,14 +598,44 @@ def _is_invocation_awaiting_wakeup(turn_steps: list[dict[str, Any]], inv_idx: in
         if txt:
             immediate_texts.append(txt)
 
-    if not immediate_texts and not _has_wakeup_message_after(turn_steps, inv_idx):
+    if not immediate_texts and not _has_wakeup_message_after(
+        turn_steps, inv_idx, expected_sender=expected_sender
+    ):
         return True
 
     combined_immediate = "\n".join(immediate_texts)
-    if _is_spawn_ack_text(combined_immediate) and not _has_wakeup_message_after(turn_steps, inv_idx):
+    if _is_spawn_ack_text(combined_immediate) and not _has_wakeup_message_after(
+        turn_steps, inv_idx, expected_sender=expected_sender
+    ):
         return True
 
     return False
+
+
+def _is_send_message_awaiting_wakeup(
+    turn_steps: list[dict[str, Any]],
+    sm_idx: int,
+    sm_seq: int,
+    recipient_id: str,
+    subagent_invocations: list[tuple[int, int, dict[str, Any], dict[str, Any]]],
+    tracked_send_messages: list[dict[str, Any]],
+    last_kill_pos: tuple[int, int],
+) -> bool:
+    """Return True if a `send_message` continuation paused cleanly to await Reactive Wakeup."""
+    if _has_wakeup_message_after(turn_steps, sm_idx, expected_sender=recipient_id):
+        return False
+    sm_pos = (sm_idx, sm_seq)
+    if any((inv_idx, inv_seq) > sm_pos for inv_idx, inv_seq, _, _ in subagent_invocations):
+        return False
+    if last_kill_pos > sm_pos:
+        return False
+    if any(
+        (om["step_idx"], om["tc_seq"]) > sm_pos
+        and _has_wakeup_message_after(turn_steps, om["step_idx"], expected_sender=om["recipient_id"])
+        for om in tracked_send_messages
+    ):
+        return False
+    return True
 
 
 def _parse_optional_int(val: Any) -> int | None:
@@ -688,6 +805,235 @@ def classify_subagent_role(tc_args: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _script_ast_calls_triad_workflow(script_src: str) -> bool:
+    """Return True only when `script_src` has a real AST call/reference to `run_app_triad` or `run_marketing_triad` (not comments)."""
+    if not script_src or not script_src.strip():
+        return False
+    try:
+        tree = compile(
+            script_src,
+            "<workflow_script>",
+            "exec",
+            flags=ast.PyCF_ONLY_AST | ast.PyCF_ALLOW_TOP_LEVEL_AWAIT,
+        )
+    except SyntaxError:
+        return False
+
+    target_fns = {"run_app_triad", "run_marketing_triad"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call):
+            fn = node.func
+            if isinstance(fn, ast.Name) and fn.id in target_fns:
+                return True
+            if isinstance(fn, ast.Attribute) and fn.attr in target_fns:
+                return True
+            for arg in node.args:
+                if isinstance(arg, ast.Constant) and isinstance(arg.value, str):
+                    low = arg.value.replace("\\", "/").lower()
+                    if "workflows/app_triad.py" in low or "workflows/marketing_triad.py" in low:
+                        return True
+    return False
+
+
+def _is_unclassified_self(role_info: dict[str, Any]) -> bool:
+    """Return True when a TypeName='self' subagent has not yet matched any Triad role."""
+    return (
+        role_info["type_name"].lower() == "self"
+        and not (
+            role_info["is_app_maker"]
+            or role_info["is_e2e_engineer"]
+            or role_info["is_mkt_creator"]
+            or role_info["is_qa"]
+            or role_info["is_code_critic"]
+            or role_info["is_compliance_critic"]
+            or role_info["is_e2e_critic"]
+            or role_info["is_content_critic"]
+            or role_info["is_design_reviewer"]
+        )
+    )
+
+
+def _build_subagent_registry(
+    steps: list[dict[str, Any]],
+) -> tuple[dict[str, dict[str, Any]], dict[tuple[int, int], dict[str, Any]]]:
+    """Map `conversationId` and `(step_idx, tc_seq)` to subagent role metadata across the full transcript."""
+    conv_id_to_role: dict[str, dict[str, Any]] = {}
+    spawn_step_to_record: dict[tuple[int, int], dict[str, Any]] = {}
+    all_spawn_records: list[dict[str, Any]] = []
+    pending_spawns: list[dict[str, Any]] = []
+    pending_tool_names: list[str] = []
+
+    for g_idx, step in enumerate(steps):
+        is_planner = _is_planner_step(step)
+        if is_planner:
+            pending_spawns.clear()
+            pending_tool_names.clear()
+
+        for tc_seq, (tc_name, tc_args) in enumerate(_extract_step_tool_calls(step)):
+            pending_tool_names.append(tc_name)
+            if tc_name == "invoke_subagent":
+                rec: dict[str, Any] = {
+                    "role_info": classify_subagent_role(tc_args),
+                    "tc_args": tc_args,
+                    "spawn_step": g_idx,
+                    "tc_seq": tc_seq,
+                    "conv_id": "",
+                }
+                spawn_step_to_record[(g_idx, tc_seq)] = rec
+                all_spawn_records.append(rec)
+                pending_spawns.append(rec)
+
+        embedded = step.get("tool_results") or step.get("tool_responses")
+        if isinstance(embedded, list) and pending_spawns:
+            for item in embedded:
+                if not isinstance(item, dict):
+                    continue
+                tr_tool = _normalize_tool_name(
+                    item.get("tool_name") or item.get("name") or item.get("tool") or ""
+                )
+                if tr_tool and tr_tool != "invoke_subagent":
+                    continue
+                tr_text = "\n".join(
+                    str(item.get(k) or "")
+                    for k in ("content", "output", "stdout", "result")
+                    if isinstance(item.get(k), str) and str(item.get(k)).strip()
+                )
+                for cid in _extract_spawn_conversation_ids(item, tr_text, is_embedded=True):
+                    if pending_spawns:
+                        rec = pending_spawns.pop(0)
+                        rec["conv_id"] = cid
+                        conv_id_to_role[cid] = rec
+        elif (
+            not is_planner
+            and pending_spawns
+            and not is_system_hook_feedback_step(step)
+            and not is_subagent_message_step(step)
+            and str(step.get("type") or "").strip().upper() != "USER_INPUT"
+            and str(step.get("source") or "").strip().upper() != "USER_EXPLICIT"
+        ):
+            step_tool = _normalize_tool_name(
+                step.get("tool_name") or step.get("name") or step.get("tool") or ""
+            )
+            step_txt = _step_text(step)
+            has_non_spawn_pending = any(
+                tn not in ("invoke_subagent", "update_focus", "update_steps")
+                for tn in pending_tool_names
+            )
+            if (not step_tool or step_tool == "invoke_subagent") and (
+                "created the following subagent" in step_txt.lower()
+                or step_tool == "invoke_subagent"
+                or not has_non_spawn_pending
+            ):
+                for cid in _extract_spawn_conversation_ids(step, step_txt):
+                    if pending_spawns:
+                        rec = pending_spawns.pop(0)
+                        rec["conv_id"] = cid
+                        conv_id_to_role[cid] = rec
+
+        if is_subagent_message_step(step):
+            msg_text = _step_text(step)
+            if SUBAGENT_MUTATION_REPORT_RE.search(msg_text):
+                sender_id = extract_message_sender(msg_text)
+                if sender_id and sender_id in conv_id_to_role:
+                    rec = conv_id_to_role[sender_id]
+                    if _is_unclassified_self(rec["role_info"]):
+                        rec["role_info"]["is_app_maker"] = True
+                else:
+                    prior = [r for r in all_spawn_records if r["spawn_step"] < g_idx]
+                    if prior:
+                        latest_spawn_step = prior[-1]["spawn_step"]
+                        for rec in prior:
+                            if rec["spawn_step"] == latest_spawn_step and _is_unclassified_self(
+                                rec["role_info"]
+                            ):
+                                rec["role_info"]["is_app_maker"] = True
+                                break
+
+    return conv_id_to_role, spawn_step_to_record
+
+
+def _downstream_role_key(role_info: dict[str, Any]) -> str | None:
+    """Return canonical Rule 1.10 downstream role key, or None if role is not a downstream consumer."""
+    if role_info["is_qa"]:
+        return "qa"
+    if role_info["is_code_critic"]:
+        return "code_critic"
+    if role_info["is_compliance_critic"]:
+        return "compliance_critic"
+    if role_info["is_e2e_critic"]:
+        return "e2e_critic"
+    if role_info["is_content_critic"]:
+        return "content_critic"
+    if role_info["is_design_reviewer"]:
+        return "design_reviewer"
+    if role_info["is_mkt_creator"]:
+        return "mkt_creator"
+    return None
+
+
+def _check_downstream_handoff_context(
+    role_info: dict[str, Any],
+    text_payload: str,
+    candidate_report_paths: list[str],
+    handoff_violations_by_role: dict[str, str],
+) -> None:
+    """Verify Rule 1.10 downstream handoff references a prior `report_path` in prompt/message text."""
+    if not candidate_report_paths:
+        return
+    rk = _downstream_role_key(role_info)
+    if rk is None:
+        return
+    has_ref = any(
+        (rp in text_payload)
+        or (rp.replace("\\", "/") in text_payload)
+        or (Path(rp).name in text_payload)
+        for rp in candidate_report_paths
+    )
+    if has_ref:
+        handoff_violations_by_role.pop(rk, None)
+    else:
+        role_label = role_info["role"] or "SubAgent"
+        handoff_violations_by_role[rk] = (
+            f"Prompt của {role_label} chưa tham chiếu report_path từ bước trước ({Path(candidate_report_paths[-1]).name})"
+        )
+
+
+def _record_role_presence_and_pos(
+    role_info: dict[str, Any],
+    pos: tuple[int, int],
+    *,
+    allow_checker: bool,
+    flags: dict[str, bool],
+    last_pos: dict[str, tuple[int, int]],
+) -> None:
+    """Update Triad role presence flags and latest chronological `(step_idx, tc_seq)` positions."""
+    if role_info["is_app_maker"] and not role_info["is_e2e_engineer"]:
+        flags["app_maker"] = True
+        last_pos["app_maker"] = max(last_pos["app_maker"], pos)
+    if role_info["is_e2e_engineer"]:
+        flags["e2e_engineer"] = True
+        last_pos["e2e_engineer"] = max(last_pos["e2e_engineer"], pos)
+    if role_info["is_mkt_creator"]:
+        flags["mkt_creator"] = True
+        last_pos["mkt_creator"] = max(last_pos["mkt_creator"], pos)
+    if not allow_checker:
+        return
+    if role_info["is_code_critic"]:
+        flags["code_critic"] = True
+        last_pos["code_critic"] = max(last_pos["code_critic"], pos)
+    if role_info["is_compliance_critic"]:
+        flags["compliance_critic"] = True
+        last_pos["compliance_critic"] = max(last_pos["compliance_critic"], pos)
+    if role_info["is_e2e_critic"]:
+        flags["e2e_critic"] = True
+        last_pos["e2e_critic"] = max(last_pos["e2e_critic"], pos)
+    if role_info["is_qa"]:
+        flags["qa"] = True
+        last_pos["qa"] = max(last_pos["qa"], pos)
+    if role_info["is_researcher"]:
+        flags["researcher"] = True
+
+
 def evaluate_transcript(
     transcript_path: Path | str,
     *,
@@ -723,15 +1069,18 @@ def evaluate_transcript(
         if _is_genuine_user_step(step):
             last_user_idx = idx
 
-    turn_steps = steps[last_user_idx + 1 :] if last_user_idx >= 0 else list(steps)
+    turn_start_g_idx = last_user_idx + 1 if last_user_idx >= 0 else 0
+    turn_steps = steps[turn_start_g_idx:]
     if not turn_steps:
         return {"decision": "allow"}
+
+    conv_id_to_role, spawn_step_to_record = _build_subagent_registry(steps)
 
     retry_count = 0
     last_planner_step: dict[str, Any] | None = None
     non_exempt_mutations: list[str] = []
-    subagent_invocations: list[tuple[int, dict[str, Any]]] = []
-    has_triad_workflow_call = False
+    subagent_invocations: list[tuple[int, int, dict[str, Any], dict[str, Any]]] = []
+    tracked_send_messages: list[dict[str, Any]] = []
     run_cmd_steps: list[int] = []
     schedule_steps: list[int] = []
     read_file_calls: dict[str, list[tuple[int | None, int | None]]] = {}
@@ -740,7 +1089,8 @@ def evaluate_transcript(
     has_subagent_message = False
     handoff_violations_by_role: dict[str, str] = {}
     has_workspace_sync = False
-    last_kill_all_idx = -1
+    last_kill_all_pos: tuple[int, int] = (-1, -1)
+    last_selective_kill_pos: tuple[int, int] = (-1, -1)
     tier2_text_fragments: list[str] = []
 
     if last_user_idx >= 0:
@@ -749,20 +1099,21 @@ def evaluate_transcript(
             tier2_text_fragments.append(user_prompt)
 
     for step_idx, step in enumerate(turn_steps):
+        g_idx = turn_start_g_idx + step_idx
         is_planner = _is_planner_step(step)
         content = str(step.get("content") or "")
         reason = str(step.get("reason") or "")
         message = str(step.get("message") or "")
 
-        if not is_planner:
+        if is_system_hook_feedback_step(step):
             combined_meta = f"{content}\n{reason}\n{message}"
             if GUARD_MARKER in combined_meta:
                 retry_count += 1
-        else:
+        if is_planner:
             last_planner_step = step
 
         step_tcs = _extract_step_tool_calls(step)
-        for tc_name, tc_args in step_tcs:
+        for tc_seq, (tc_name, tc_args) in enumerate(step_tcs):
             if tc_name in ("run_command", "bash", "execute_command", "shell", "run_terminal_cmd", "cmd"):
                 run_cmd_steps.append(step_idx)
                 cmd_line = _clean_arg_val(tc_args.get("CommandLine") or tc_args.get("command") or "")
@@ -804,69 +1155,60 @@ def evaluate_transcript(
                         if p not in non_exempt_mutations:
                             non_exempt_mutations.append(p)
             elif tc_name == "invoke_subagent":
-                subagent_invocations.append((step_idx, tc_args))
+                rec = spawn_step_to_record.get((g_idx, tc_seq))
+                if rec is None:
+                    rec = {
+                        "role_info": classify_subagent_role(tc_args),
+                        "tc_args": tc_args,
+                        "spawn_step": g_idx,
+                        "tc_seq": tc_seq,
+                        "conv_id": "",
+                    }
+                subagent_invocations.append((step_idx, tc_seq, tc_args, rec))
                 prompt_val = _clean_arg_val(tc_args.get("Prompt") or tc_args.get("prompt"))
-                if candidate_report_paths:
-                    role_info = classify_subagent_role(tc_args)
-                    is_downstream = (
-                        role_info["is_code_critic"]
-                        or role_info["is_compliance_critic"]
-                        or role_info["is_e2e_critic"]
-                        or role_info["is_content_critic"]
-                        or role_info["is_design_reviewer"]
-                        or role_info["is_qa"]
-                        or role_info["is_mkt_creator"]
-                    )
-                    if is_downstream:
-                        rk = (
-                            "qa"
-                            if role_info["is_qa"]
-                            else "code_critic"
-                            if role_info["is_code_critic"]
-                            else "compliance_critic"
-                            if role_info["is_compliance_critic"]
-                            else "e2e_critic"
-                            if role_info["is_e2e_critic"]
-                            else "content_critic"
-                            if role_info["is_content_critic"]
-                            else "design_reviewer"
-                            if role_info["is_design_reviewer"]
-                            else "mkt_creator"
-                        )
-                        has_ref = any(
-                            (rp in prompt_val)
-                            or (rp.replace("\\", "/") in prompt_val)
-                            or (Path(rp).name in prompt_val)
-                            for rp in candidate_report_paths
-                        )
-                        if has_ref:
-                            handoff_violations_by_role.pop(rk, None)
-                        else:
-                            role_label = role_info["role"] or "SubAgent"
-                            handoff_violations_by_role[rk] = (
-                                f"Prompt của {role_label} chưa tham chiếu report_path từ bước trước ({Path(candidate_report_paths[-1]).name})"
-                            )
-            elif tc_name == "run_workflow":
-                wf_script_path = _clean_arg_val(
-                    tc_args.get("ScriptPath") or tc_args.get("script_path") or ""
-                ).replace("\\", "/").lower()
-                wf_script_body = _clean_arg_val(
-                    tc_args.get("Script") or tc_args.get("script") or ""
+                _check_downstream_handoff_context(
+                    rec["role_info"],
+                    prompt_val,
+                    candidate_report_paths,
+                    handoff_violations_by_role,
+                )
+            elif tc_name == "send_message":
+                recipient_id = _clean_arg_val(
+                    tc_args.get("Recipient") or tc_args.get("recipient")
                 ).lower()
-                if (
-                    "workflows/app_triad.py" in wf_script_path
-                    or "workflows/marketing_triad.py" in wf_script_path
-                    or "run_app_triad" in wf_script_body
-                    or "run_marketing_triad" in wf_script_body
-                ):
-                    has_triad_workflow_call = True
+                msg_val = _clean_arg_val(tc_args.get("Message") or tc_args.get("message"))
+                target_rec = conv_id_to_role.get(recipient_id)
+                if target_rec is not None:
+                    tracked_send_messages.append({
+                        "step_idx": step_idx,
+                        "tc_seq": tc_seq,
+                        "recipient_id": recipient_id,
+                        "message": msg_val,
+                        "role_info": target_rec["role_info"],
+                        "tc_args": target_rec["tc_args"],
+                    })
+                    _check_downstream_handoff_context(
+                        target_rec["role_info"],
+                        msg_val,
+                        candidate_report_paths,
+                        handoff_violations_by_role,
+                    )
             elif tc_name == "manage_subagents":
-                action_val = _clean_arg_val(tc_args.get("Action") or tc_args.get("action"))
-                if action_val.lower() == "kill_all":
-                    last_kill_all_idx = step_idx
+                action_val = _clean_arg_val(tc_args.get("Action") or tc_args.get("action")).lower()
+                if action_val == "kill_all":
+                    last_kill_all_pos = (step_idx, tc_seq)
+                elif action_val == "kill":
+                    conv_ids = tc_args.get("ConversationIds") or tc_args.get("conversation_ids")
+                    if isinstance(conv_ids, str) and conv_ids.strip():
+                        try:
+                            conv_ids = json.loads(conv_ids)
+                        except Exception:
+                            conv_ids = [conv_ids]
+                    if isinstance(conv_ids, list) and any(_clean_arg_val(cid) for cid in conv_ids):
+                        last_selective_kill_pos = (step_idx, tc_seq)
 
         s_text = f"{content}\n{_step_text(step)}"
-        if "[Message]" in s_text and not is_planner and not any(m in s_text for m in OTHER_HOOK_MARKERS):
+        if is_subagent_message_step(step):
             has_subagent_message = True
 
             def _add_candidate_report(raw_cand: str) -> None:
@@ -898,9 +1240,11 @@ def evaluate_transcript(
         if any(name == "ask_question" for name, _ in last_calls):
             return {"decision": "allow"}
 
-    # Escalation marker check: if [ESCALATED_HARD_STOP] already appeared, allow turn closure
+    # Escalation marker check: if [ESCALATED_HARD_STOP] already appeared in a genuine system hook feedback step, allow turn closure
     has_escalated_hard_stop = any(
-        "[ESCALATED_HARD_STOP]" in f"{s.get('content') or ''}\n{s.get('reason') or ''}\n{s.get('message') or ''}\n{s.get('system_instruction') or ''}"
+        is_system_hook_feedback_step(s)
+        and "[ESCALATED_HARD_STOP]"
+        in f"{s.get('content') or ''}\n{s.get('reason') or ''}\n{s.get('message') or ''}\n{s.get('system_instruction') or ''}"
         for s in turn_steps
     )
     if has_escalated_hard_stop:
@@ -922,8 +1266,9 @@ def evaluate_transcript(
             }
         return violation
 
-    # Check 1 (VULN-01A): Direct code/project file mutation by Root Orchestrator with 0 subagents/workflows
-    if non_exempt_mutations and len(subagent_invocations) == 0 and not has_triad_workflow_call:
+    # Check 1 (VULN-01A): Direct code/project file mutation by Root Orchestrator with 0 subagents
+    # Never exempt direct Root Orchestrator file edits even if run_workflow was also invoked (T21).
+    if non_exempt_mutations and len(subagent_invocations) == 0:
         sample = ", ".join(Path(p).name if p != "<unscoped_patch>" else p for p in non_exempt_mutations[:3])
         return _finalize_violation({
             "decision": "continue",
@@ -936,22 +1281,97 @@ def evaluate_transcript(
         })
 
     # Reactive Wakeup Gate (Rule 1.8) & run_workflow auto-closure (Rule 1.14)
-    if len(subagent_invocations) == 0:
+    if len(subagent_invocations) == 0 and len(tracked_send_messages) == 0:
         return {"decision": "allow"}
 
-    if any(_is_invocation_awaiting_wakeup(turn_steps, inv_idx) for inv_idx, _ in subagent_invocations):
+    max_kill_pos = max(last_kill_all_pos, last_selective_kill_pos)
+    if any(
+        _is_invocation_awaiting_wakeup(
+            turn_steps,
+            inv_idx,
+            inv_seq,
+            expected_sender=rec.get("conv_id") or None,
+            last_kill_pos=max_kill_pos,
+        )
+        for inv_idx, inv_seq, _, rec in subagent_invocations
+    ):
+        return {"decision": "allow"}
+
+    if any(
+        _is_send_message_awaiting_wakeup(
+            turn_steps,
+            sm["step_idx"],
+            sm["tc_seq"],
+            sm["recipient_id"],
+            subagent_invocations,
+            tracked_send_messages,
+            max_kill_pos,
+        )
+        for sm in tracked_send_messages
+    ):
         return {"decision": "allow"}
 
     # Check 2 (VULN-01B): Completed SubAgent Triad completeness & Rule 1.14 kill_all closure
-    classified = [classify_subagent_role(tc_args) for _, tc_args in subagent_invocations]
-    has_app_maker = any(c["is_app_maker"] and not c["is_e2e_engineer"] for c in classified)
-    has_e2e_engineer = any(c["is_e2e_engineer"] for c in classified)
-    has_mkt_creator = any(c["is_mkt_creator"] for c in classified)
-    has_code_critic = any(c["is_code_critic"] for c in classified)
-    has_compliance_critic = any(c["is_compliance_critic"] for c in classified)
-    has_e2e_critic = any(c["is_e2e_critic"] for c in classified)
-    has_qa = any(c["is_qa"] for c in classified)
-    has_researcher = any(c["is_researcher"] for c in classified)
+    classified = [rec["role_info"] for _, _, _, rec in subagent_invocations]
+    flags: dict[str, bool] = {
+        "app_maker": False,
+        "e2e_engineer": False,
+        "mkt_creator": False,
+        "code_critic": False,
+        "compliance_critic": False,
+        "e2e_critic": False,
+        "qa": False,
+        "researcher": False,
+    }
+    last_pos: dict[str, tuple[int, int]] = {
+        "app_maker": (-1, -1),
+        "e2e_engineer": (-1, -1),
+        "mkt_creator": (-1, -1),
+        "code_critic": (-1, -1),
+        "compliance_critic": (-1, -1),
+        "e2e_critic": (-1, -1),
+        "qa": (-1, -1),
+    }
+
+    for inv_idx, inv_seq, _, rec in subagent_invocations:
+        _record_role_presence_and_pos(
+            rec["role_info"],
+            (inv_idx, inv_seq),
+            allow_checker=True,
+            flags=flags,
+            last_pos=last_pos,
+        )
+
+    active_send_roles: list[dict[str, Any]] = []
+    active_send_pairs: list[tuple[int, dict[str, Any], dict[str, Any]]] = []
+    for sm in tracked_send_messages:
+        replied = _has_wakeup_message_after(
+            turn_steps, sm["step_idx"], expected_sender=sm["recipient_id"]
+        )
+        _record_role_presence_and_pos(
+            sm["role_info"],
+            (sm["step_idx"], sm["tc_seq"]),
+            allow_checker=replied,
+            flags=flags,
+            last_pos=last_pos,
+        )
+        is_maker_sm = (
+            sm["role_info"]["is_app_maker"]
+            or sm["role_info"]["is_e2e_engineer"]
+            or sm["role_info"]["is_mkt_creator"]
+        )
+        if replied or is_maker_sm:
+            active_send_roles.append(sm["role_info"])
+            active_send_pairs.append((sm["step_idx"], sm["tc_args"], sm["role_info"]))
+
+    has_app_maker = flags["app_maker"]
+    has_e2e_engineer = flags["e2e_engineer"]
+    has_mkt_creator = flags["mkt_creator"]
+    has_code_critic = flags["code_critic"]
+    has_compliance_critic = flags["compliance_critic"]
+    has_e2e_critic = flags["e2e_critic"]
+    has_qa = flags["qa"]
+    has_researcher = flags["researcher"]
 
     is_tier2 = bool(TIER2_FAST_TRACK_RE.search("\n".join(tier2_text_fragments)))
 
@@ -972,39 +1392,57 @@ def evaluate_transcript(
         if not has_compliance_critic:
             missing_roles.append("Compliance Critic")
 
-    non_browser_invocations = [
-        (idx, args)
-        for idx, args in subagent_invocations
-        if _clean_arg_val(args.get("TypeName") or args.get("type_name")).lower() != "browser"
+    has_browser_invocation = any(
+        tc_name == "invoke_subagent"
+        and _clean_arg_val(tc_args.get("TypeName") or tc_args.get("type_name")).lower() == "browser"
+        for step in steps
+        for tc_name, tc_args in _extract_step_tool_calls(step)
+    )
+    non_browser_activity_positions: list[tuple[int, int]] = [
+        (inv_idx, inv_seq)
+        for inv_idx, inv_seq, tc_args, _ in subagent_invocations
+        if _clean_arg_val(tc_args.get("TypeName") or tc_args.get("type_name")).lower() != "browser"
     ]
-    if non_browser_invocations:
-        last_non_browser_invoke_idx = non_browser_invocations[-1][0]
-        kill_all_missing = last_kill_all_idx < last_non_browser_invoke_idx
+    non_browser_activity_positions.extend(
+        (sm["step_idx"], sm["tc_seq"])
+        for sm in tracked_send_messages
+        if sm["role_info"]["type_name"].lower() != "browser"
+    )
+    if non_browser_activity_positions:
+        last_non_browser_activity_pos = max(non_browser_activity_positions)
+        effective_kill_pos = (
+            max(last_kill_all_pos, last_selective_kill_pos)
+            if has_browser_invocation
+            else last_kill_all_pos
+        )
+        kill_all_missing = effective_kill_pos < last_non_browser_activity_pos
     else:
         kill_all_missing = False
 
     # Check 2b (BUG-08): Chronological ordering (post-QA/Critic Maker mutations),
     # Rule 1.9 (Explicit Model Tiering), and Rule 1.8 (schedule timer alongside SubAgent)
     unreviewed_maker_violations: list[str] = []
-    last_app_maker_pos = max((i for i, c in enumerate(classified) if c["is_app_maker"] and not c["is_e2e_engineer"]), default=-1)
-    last_e2e_eng_pos = max((i for i, c in enumerate(classified) if c["is_e2e_engineer"]), default=-1)
-    last_code_critic_pos = max((i for i, c in enumerate(classified) if c["is_code_critic"]), default=-1)
-    last_compliance_critic_pos = max((i for i, c in enumerate(classified) if c["is_compliance_critic"]), default=-1)
-    last_e2e_critic_pos = max((i for i, c in enumerate(classified) if c["is_e2e_critic"]), default=-1)
-    last_qa_pos = max((i for i, c in enumerate(classified) if c["is_qa"]), default=-1)
-    last_mkt_creator_pos = max((i for i, c in enumerate(classified) if c["is_mkt_creator"]), default=-1)
+    last_app_maker_pos = last_pos["app_maker"]
+    last_e2e_eng_pos = last_pos["e2e_engineer"]
+    last_code_critic_pos = last_pos["code_critic"]
+    last_compliance_critic_pos = last_pos["compliance_critic"]
+    last_e2e_critic_pos = last_pos["e2e_critic"]
+    last_qa_pos = last_pos["qa"]
+    last_mkt_creator_pos = last_pos["mkt_creator"]
 
-    if last_app_maker_pos >= 0 and not missing_roles:
-        if (not is_tier2 and last_code_critic_pos < last_app_maker_pos) or (last_qa_pos < last_app_maker_pos):
+    if last_app_maker_pos >= (0, 0) and not missing_roles:
+        if (not is_tier2 and last_code_critic_pos < last_app_maker_pos) or (
+            last_qa_pos < last_app_maker_pos
+        ):
             unreviewed_maker_violations.append(
                 "Vi phạm thứ tự Dynamic Triad (Rule 1.1): Lần gọi Builder/Maker cuối cùng diễn ra SAU Critic/QA Auditor và chưa được thẩm định lại"
             )
-    if last_e2e_eng_pos >= 0 and not missing_roles:
+    if last_e2e_eng_pos >= (0, 0) and not missing_roles:
         if last_e2e_critic_pos < last_e2e_eng_pos and last_qa_pos < last_e2e_eng_pos:
             unreviewed_maker_violations.append(
                 "Vi phạm thứ tự Dynamic Triad E2E: Lần gọi E2E Engineer cuối cùng diễn ra SAU E2E Critic/QA Auditor và chưa được kiểm thử lại"
             )
-    if last_mkt_creator_pos >= 0 and not missing_roles:
+    if last_mkt_creator_pos >= (0, 0) and not missing_roles:
         if last_compliance_critic_pos < last_mkt_creator_pos:
             unreviewed_maker_violations.append(
                 "Vi phạm thứ tự Dynamic Marketing Triad (Mục 2): Lần gọi Creator cuối cùng diễn ra SAU Compliance Critic và chưa được thẩm định lại"
@@ -1012,7 +1450,8 @@ def evaluate_transcript(
 
     model_tier_violations_by_role: dict[str, str] = {}
     sandbox_violations_by_role: dict[str, str] = {}
-    for (_, tc_args), c in zip(subagent_invocations, classified):
+    for (_, _, tc_args, rec) in subagent_invocations:
+        c = rec["role_info"]
         model_val = _clean_arg_val(tc_args.get("Model") or tc_args.get("model")).lower()
         type_val = _clean_arg_val(tc_args.get("TypeName") or tc_args.get("type_name")).lower()
         is_deep_critic = (
@@ -1066,7 +1505,10 @@ def evaluate_transcript(
     missing_handoff_context_violations = list(handoff_violations_by_role.values())
 
     schedule_violations: list[str] = []
-    first_subagent_idx = subagent_invocations[0][0] if subagent_invocations else None
+    all_subagent_step_indices = [idx for idx, _, _, _ in subagent_invocations] + [
+        sm["step_idx"] for sm in tracked_send_messages
+    ]
+    first_subagent_idx = min(all_subagent_step_indices) if all_subagent_step_indices else None
     for sched_idx in schedule_steps:
         if first_subagent_idx is not None:
             if sched_idx < first_subagent_idx:
@@ -1124,7 +1566,10 @@ def evaluate_transcript(
     # Check 3 (VULN-05): Branch Blindness Guard
     maker_workspaces: list[tuple[int, str]] = []
     qa_workspaces: list[tuple[int, str]] = []
-    for (step_idx, tc_args), c in zip(subagent_invocations, classified):
+    ws_check_items = [
+        (step_idx, tc_args, rec["role_info"]) for step_idx, _, tc_args, rec in subagent_invocations
+    ] + active_send_pairs
+    for step_idx, tc_args, c in ws_check_items:
         ws_val = _clean_arg_val(tc_args.get("Workspace") or tc_args.get("workspace") or "inherit").lower()
         if c["is_app_maker"] or c["is_mkt_creator"]:
             if ws_val in ("branch", "share"):
@@ -1153,7 +1598,7 @@ def evaluate_transcript(
             (c["is_code_critic"] or c["is_compliance_critic"] or c["is_e2e_critic"])
             and c["type_name"].lower() != "research"
         )
-        for c in classified
+        for c in (classified + active_send_roles)
     )
     if has_subagent_message and has_write_enabled_checker and not candidate_report_paths:
         return _finalize_violation({
@@ -1229,6 +1674,9 @@ def evaluate_hook_payload(
 ) -> dict[str, str]:
     """Evaluate an Antigravity Stop hook JSON payload dictionary."""
     if not isinstance(payload, dict):
+        return {"decision": "allow"}
+
+    if _should_defer_global_hook_to_workspace(payload, __file__):
         return {"decision": "allow"}
 
     if payload.get("fullyIdle") is False:

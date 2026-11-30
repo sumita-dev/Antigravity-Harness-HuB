@@ -145,7 +145,7 @@ def test_eval_1_hook_contract_compliance(tmp_path: Path) -> None:
     assert stop_out.get("decision") != "block"
     assert "system_instruction" not in stop_out
 
-    # 4. Execute gate_enforcer.py from CWD=.agents/ with fullyIdle=False -> MUST return {}
+    # 4. Execute gate_enforcer.py from CWD=.agents/ with fullyIdle=False -> MUST return {"decision": "allow"}
     gate_cmd = hooks_cfg["universal-quality-gate"]["Stop"][0]["command"]
     rc_gate, gate_out, gate_err = _run_hook_command(
         gate_cmd,
@@ -157,7 +157,7 @@ def test_eval_1_hook_contract_compliance(tmp_path: Path) -> None:
         cwd=AGENTS_DIR,
     )
     assert rc_gate == 0, gate_err
-    assert gate_out == {}
+    assert gate_out == {"decision": "allow"}
 
 
 # =============================================================================
@@ -414,7 +414,7 @@ def test_eval_3_catch22_and_run_workflow_compatibility(tmp_path: Path) -> None:
 
     call_tool_invocations: list[tuple[str, dict[str, Any]]] = []
 
-    async def fake_call_tool(name: str, tool_args: dict[str, Any]) -> dict[str, Any]:
+    async def fake_call_tool(name: str, **tool_args: Any) -> dict[str, Any]:
         call_tool_invocations.append((name, tool_args))
         return {"exit_code": 0, "stdout": "abcdef1234567"}
 
@@ -440,7 +440,7 @@ def test_eval_3_catch22_and_run_workflow_compatibility(tmp_path: Path) -> None:
     # 3D. Security check (F1): invalid/injected commit_sha MUST be rejected and NEVER passed to call_tool
     injected_calls: list[tuple[str, dict[str, Any]]] = []
 
-    async def fake_call_tool_injected(name: str, tool_args: dict[str, Any]) -> dict[str, Any]:
+    async def fake_call_tool_injected(name: str, **tool_args: Any) -> dict[str, Any]:
         injected_calls.append((name, tool_args))
         return {"exit_code": 0, "stdout": ""}
 

@@ -129,6 +129,76 @@ MARKETING_CRITIQUE_SCHEMA: Dict[str, Any] = {
 }
 
 
+REQUIRED_COMPLIANCE_PILLARS = ("source_accuracy", "policy", "integrity", "task_quality")
+
+
+def _enforce_deterministic_marketing_gate(
+    critique: Any,
+    dossier: Any,
+    draft: Any = None,
+    *,
+    check_draft_claims: bool = True,
+) -> Dict[str, Any]:
+    """Deterministically enforce 4-pillar PASS and verified dossier claim mapping before honoring APPROVE."""
+    if not isinstance(critique, dict):
+        return {
+            "verdict": "REJECT",
+            "pillars": {p: "FAIL" for p in REQUIRED_COMPLIANCE_PILLARS},
+            "findings": ["Compliance critique payload must be an object"],
+            "summary": "Invalid critique payload",
+        }
+
+    if critique.get("verdict") != "APPROVE":
+        return critique
+
+    gate_issues: list[str] = []
+    pillars = critique.get("pillars") if isinstance(critique.get("pillars"), dict) else {}
+    failed_pillars = [p for p in REQUIRED_COMPLIANCE_PILLARS if pillars.get(p) != "PASS"]
+    if failed_pillars:
+        gate_issues.append(
+            f"All 4 compliance pillars must equal 'PASS' for APPROVE (failed: {', '.join(failed_pillars)})"
+        )
+
+    raw_claims = dossier.get("claims") if isinstance(dossier, dict) else []
+    verified_claim_ids = {
+        str(c.get("claim_id")).strip()
+        for c in (raw_claims if isinstance(raw_claims, list) else [])
+        if isinstance(c, dict) and str(c.get("claim_id") or "").strip() and c.get("verified") is True
+    }
+
+    if check_draft_claims:
+        if not isinstance(draft, dict):
+            gate_issues.append("Creator draft payload is missing or invalid")
+        else:
+            mapped_ids = draft.get("mapped_claim_ids")
+            if not isinstance(mapped_ids, list):
+                gate_issues.append("Creator draft 'mapped_claim_ids' must be a list")
+            else:
+                unverified_mapped = [
+                    str(cid).strip()
+                    for cid in mapped_ids
+                    if str(cid).strip() not in verified_claim_ids
+                ]
+                if unverified_mapped:
+                    gate_issues.append(
+                        f"Draft mapped unverified or non-existent claim_ids: {', '.join(unverified_mapped)}"
+                    )
+
+    if gate_issues:
+        merged_findings = list(critique.get("findings") or [])
+        for issue in gate_issues:
+            msg = f"Deterministic Compliance Gate: {issue}"
+            if msg not in merged_findings:
+                merged_findings.append(msg)
+        return {
+            **critique,
+            "verdict": "REJECT",
+            "findings": merged_findings,
+        }
+
+    return critique
+
+
 async def run_marketing_triad(workflow_args: Dict[str, Any]) -> Dict[str, Any]:
     """Execute the Marketing Triad pipeline/loop with deterministic circuit breaker."""
     task = str(workflow_args.get("task") or "").strip()
@@ -176,6 +246,12 @@ async def run_marketing_triad(workflow_args: Dict[str, Any]) -> Dict[str, Any]:
             type_name="research",
             workspace="inherit",
             model="inherit",
+        )
+        res_critique = _enforce_deterministic_marketing_gate(
+            res_critique,
+            dossier,
+            None,
+            check_draft_claims=False,
         )
         return {
             "final_status": "APPROVED" if res_critique.get("verdict") == "APPROVE" else "ESCALATED",
@@ -227,6 +303,12 @@ async def run_marketing_triad(workflow_args: Dict[str, Any]) -> Dict[str, Any]:
             type_name="research",
             workspace="inherit",
             model="inherit",
+        )
+        critique = _enforce_deterministic_marketing_gate(
+            critique,
+            dossier,
+            draft,
+            check_draft_claims=True,
         )
         log(f"Compliance Critic R{round_idx} verdict: {critique.get('verdict')}")
 

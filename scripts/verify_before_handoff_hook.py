@@ -36,20 +36,18 @@ import tempfile
 from typing import Any
 import urllib.parse
 
-if hasattr(sys.stdout, "reconfigure"):
-    try:
-        sys.stdout.reconfigure(encoding="utf-8")
-    except Exception:
-        pass
-if hasattr(sys.stderr, "reconfigure"):
-    try:
-        sys.stderr.reconfigure(encoding="utf-8")
-    except Exception:
-        pass
-
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
+
+from scripts._hook_common import (  # noqa: E402
+    _should_defer_global_hook_to_workspace,
+    is_system_hook_feedback_step,
+    parse_transcript_with_hydration,
+    reconfigure_utf8_stdio,
+)
+
+reconfigure_utf8_stdio()
 
 from harness.validators.clean_state_verifier import (  # noqa: E402
     CleanStateVerifier,
@@ -175,6 +173,23 @@ SUBAGENT_HEADER_MARKERS = (
     "Role: Content Creator (Maker).",
 )
 
+ANCHORED_USER_SUBAGENT_PREFIXES = (
+    "# FIXED PREFIX:",
+    "<subagent_reminder>",
+    "SYSTEM INVARIANTS & ROLE SPECIFICATION",
+    "Role: App Builder (Maker)",
+    "Role: Content Creator (Maker)",
+    "Role: Code Critic",
+    "Role: QA Auditor",
+    "Role: Compliance Critic",
+    "Role: Web Researcher",
+)
+
+USER_REQUEST_BLOCK_RE = re.compile(
+    r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>",
+    re.IGNORECASE | re.DOTALL,
+)
+
 BG_TASK_COMPLETION_RE = re.compile(
     r"(?:Task\s+id\s+\S+\s+finished|Background\s+task\s+[^\r\n]*finished|finished\s+with\s+result:)",
     re.IGNORECASE,
@@ -251,27 +266,8 @@ def _parse_args_dict(raw_args: Any) -> dict[str, Any]:
 
 
 def parse_transcript(transcript_path: Path | str) -> list[dict[str, Any]]:
-    """Parse transcript.jsonl into a list of step dictionaries."""
-    path = Path(transcript_path)
-    if not path.is_file():
-        return []
-
-    steps: list[dict[str, Any]] = []
-    try:
-        with open(path, "r", encoding="utf-8", errors="ignore") as f:
-            for line in f:
-                line = line.strip()
-                if not line:
-                    continue
-                try:
-                    data = json.loads(line)
-                    if isinstance(data, dict):
-                        steps.append(data)
-                except Exception:
-                    continue
-    except Exception:
-        return []
-    return steps
+    """Parse transcript.jsonl into a list of step dictionaries (hydrating truncated steps from transcript_full.jsonl)."""
+    return parse_transcript_with_hydration(transcript_path)
 
 
 def _is_genuine_user_step(step: dict[str, Any]) -> bool:
@@ -338,7 +334,10 @@ def is_subagent_session(
         elif s_type == "USER_INPUT" or s_source == "USER_EXPLICIT":
             if not checked_user:
                 checked_user = True
-                if any(m in s_content for m in SUBAGENT_HEADER_MARKERS):
+                m_req = USER_REQUEST_BLOCK_RE.search(s_content)
+                inner_user = m_req.group(1) if m_req else s_content
+                trimmed_user = inner_user.lstrip()
+                if any(trimmed_user.startswith(pref) for pref in ANCHORED_USER_SUBAGENT_PREFIXES):
                     return True
 
     return False
@@ -470,6 +469,7 @@ def extract_turn_context(steps: list[dict[str, Any]]) -> dict[str, Any]:
     turn_steps = steps[last_user_idx + 1 :] if last_user_idx >= 0 else list(steps)
 
     retry_count = 0
+    has_escalated_hard_stop = False
     mutated_files: list[str] = []
     modified_source_py_files: list[str] = []
     has_code_mutation = False
@@ -512,11 +512,14 @@ def extract_turn_context(steps: list[dict[str, Any]]) -> dict[str, Any]:
         content = str(step.get("content") or "")
         reason = str(step.get("reason") or "")
         message = str(step.get("message") or "")
+        sys_inst = str(step.get("system_instruction") or "")
 
         is_planner = step_type == "PLANNER_RESPONSE" or role in ("assistant", "model")
 
-        if not is_planner:
-            combined_meta = f"{content}\n{reason}\n{message}"
+        if is_system_hook_feedback_step(step):
+            combined_meta = f"{content}\n{reason}\n{message}\n{sys_inst}"
+            if "[ESCALATED_HARD_STOP]" in combined_meta:
+                has_escalated_hard_stop = True
             if GATE_MARKER in combined_meta:
                 retry_count += 1
 
@@ -635,7 +638,7 @@ def extract_turn_context(steps: list[dict[str, Any]]) -> dict[str, Any]:
                 or is_bg_task_completion
             )
         ):
-            if any(m in content for m in ALL_HOOK_MARKERS):
+            if is_system_hook_feedback_step(step) and any(m in content for m in ALL_HOOK_MARKERS):
                 continue
 
             out_chunks = [
@@ -679,6 +682,7 @@ def extract_turn_context(steps: list[dict[str, Any]]) -> dict[str, Any]:
     return {
         "turn_steps": turn_steps,
         "retry_count": retry_count,
+        "has_escalated_hard_stop": has_escalated_hard_stop,
         "verification_events": verification_events,
         "mutated_files": mutated_files,
         "modified_source_py_files": modified_source_py_files,
@@ -802,7 +806,7 @@ def _audit_loose_mutated_files(
         # D1: Syntax check for Python files only
         if ext == ".py":
             try:
-                if any(part.lower() == "workflows" for part in resolved.parts):
+                if any(part.lower() in ("workflows", "scratch") for part in resolved.parts):
                     src = resolved.read_text(encoding="utf-8")
                     compile(src, str(resolved), "exec", flags=ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
                 else:
@@ -1018,11 +1022,19 @@ def evaluate_transcript(
     if not steps and not check_clean_state and not target_tests:
         return {"decision": "allow"}
 
-    if not check_clean_state and not target_tests and is_subagent_session(steps, payload):
-        return {"decision": "allow"}
-
     ctx = extract_turn_context(steps)
     if ctx.get("calls_ask_question"):
+        return {"decision": "allow"}
+
+    if ctx.get("has_escalated_hard_stop"):
+        return {"decision": "allow"}
+
+    if (
+        not check_clean_state
+        and not target_tests
+        and is_subagent_session(steps, payload)
+        and not ctx["has_code_mutation"]
+    ):
         return {"decision": "allow"}
 
     if ctx["retry_count"] >= max_retries:
@@ -1131,6 +1143,9 @@ def evaluate_hook_payload(
 ) -> dict[str, str]:
     """Evaluate an Antigravity Stop hook JSON payload dictionary."""
     if not isinstance(payload, dict):
+        return {"decision": "allow"}
+
+    if _should_defer_global_hook_to_workspace(payload, __file__):
         return {"decision": "allow"}
 
     if payload.get("fullyIdle") is False:

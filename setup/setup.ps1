@@ -7,40 +7,93 @@ $ErrorActionPreference = "Stop"
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot ".."))
 $targetDir = [IO.Path]::GetFullPath($TargetDirectory)
 $separator = [IO.Path]::DirectorySeparatorChar
+$script:isWindowsHost = ($PSVersionTable.PSVersion.Major -lt 6) -or $IsWindows
+$script:pathComparer = if ($script:isWindowsHost) { [StringComparer]::OrdinalIgnoreCase } else { [StringComparer]::Ordinal }
+$script:pathComparison = if ($script:isWindowsHost) { [StringComparison]::OrdinalIgnoreCase } else { [StringComparison]::Ordinal }
+$script:targetDirPrefix = $targetDir.TrimEnd($separator) + $separator
 $script:sha256Provider = [Security.Cryptography.SHA256]::Create()
-$script:verifiedNoReparseDirs = [System.Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+$script:verifiedNoReparseDirs = [System.Collections.Generic.HashSet[string]]::new($script:pathComparer)
+$script:verifiedMissingPaths = [System.Collections.Generic.HashSet[string]]::new($script:pathComparer)
+$script:createdDirs = [System.Collections.Generic.HashSet[string]]::new($script:pathComparer)
 
 function Assert-NoReparsePoint([string]$Path) {
     $current = [IO.Path]::GetFullPath($Path)
+    $parentDir = [IO.Path]::GetDirectoryName($current)
+    if ($parentDir -and $script:verifiedMissingPaths.Contains($parentDir)) {
+        return
+    }
+    $dirsToCache = $null
+    $missingToCache = $null
+    $isLeaf = $true
     while ($current) {
-        if ($script:verifiedNoReparseDirs.Contains($current)) { break }
-        if (Test-Path -LiteralPath $current) {
-            $item = Get-Item -LiteralPath $current -Force
-            if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+        if ($script:verifiedNoReparseDirs.Contains($current) -or $script:verifiedMissingPaths.Contains($current)) {
+            break
+        }
+        $attr = [IO.FileInfo]::new($current).Attributes
+        if ([int]$attr -ne -1) {
+            if (($attr -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
                 throw "Symlink or junction is not allowed: $current"
             }
-            if (($item.Attributes -band [IO.FileAttributes]::Directory) -ne 0) {
-                [void]$script:verifiedNoReparseDirs.Add($current)
+            if (($attr -band [IO.FileAttributes]::Directory) -ne 0) {
+                if ($null -eq $dirsToCache) { $dirsToCache = [System.Collections.Generic.List[string]]::new() }
+                $dirsToCache.Add($current)
             }
+        } elseif (-not $isLeaf) {
+            if ($null -eq $missingToCache) { $missingToCache = [System.Collections.Generic.List[string]]::new() }
+            $missingToCache.Add($current)
         }
+        $isLeaf = $false
         $parent = [IO.Directory]::GetParent($current)
         if ($null -eq $parent) { break }
         $current = $parent.FullName
+    }
+    if ($null -ne $dirsToCache) {
+        foreach ($d in $dirsToCache) { [void]$script:verifiedNoReparseDirs.Add($d) }
+    }
+    if ($null -ne $missingToCache) {
+        foreach ($m in $missingToCache) { [void]$script:verifiedMissingPaths.Add($m) }
     }
 }
 
 function Assert-TargetChild([string]$Path) {
     $absolute = [IO.Path]::GetFullPath($Path)
-    if (-not $absolute.StartsWith($targetDir.TrimEnd($separator) + $separator, [StringComparison]::OrdinalIgnoreCase)) {
+    if (-not $absolute.StartsWith($script:targetDirPrefix, $script:pathComparison)) {
         throw "Copy target escapes destination: $absolute"
     }
     Assert-NoReparsePoint $absolute
-    if (Test-Path -LiteralPath $absolute -PathType Container) {
+    if ([IO.Directory]::Exists($absolute)) {
         foreach ($item in (Get-ChildItem -LiteralPath $absolute -Force -Recurse)) {
             if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
                 throw "Symlink or junction in cleanup target: $($item.FullName)"
             }
         }
+    }
+}
+
+function Ensure-ParentDirectory([string]$FilePath) {
+    $parentDir = [IO.Path]::GetDirectoryName($FilePath)
+    if ($parentDir -and $script:createdDirs.Add($parentDir)) {
+        [void][IO.Directory]::CreateDirectory($parentDir)
+    }
+}
+
+function Copy-FileFast([string]$Source, [string]$Destination) {
+    $fi = [IO.FileInfo]::new($Destination)
+    $attr = $fi.Attributes
+    if ([int]$attr -ne -1 -and (($attr -band [IO.FileAttributes]::ReadOnly) -ne 0)) {
+        $fi.Attributes = [IO.FileAttributes]([int]$attr -band (-bnot [int][IO.FileAttributes]::ReadOnly))
+    }
+    [IO.File]::Copy($Source, $Destination, $true)
+}
+
+function Remove-FileFast([string]$Path) {
+    $fi = [IO.FileInfo]::new($Path)
+    $attr = $fi.Attributes
+    if ([int]$attr -ne -1) {
+        if (($attr -band [IO.FileAttributes]::ReadOnly) -ne 0) {
+            $fi.Attributes = [IO.FileAttributes]([int]$attr -band (-bnot [int][IO.FileAttributes]::ReadOnly))
+        }
+        [IO.File]::Delete($Path)
     }
 }
 
@@ -98,7 +151,8 @@ if ($targetDir.TrimEnd($separator) -eq $repoRoot.TrimEnd($separator) -or
     throw "Target must not be the repository or an ancestor of the repository"
 }
 Assert-NoReparsePoint $targetDir
-if ((Test-Path -LiteralPath $targetDir) -and -not (Test-Path -LiteralPath $targetDir -PathType Container)) {
+$targetAttr = [IO.FileInfo]::new($targetDir).Attributes
+if ([int]$targetAttr -ne -1 -and (($targetAttr -band [IO.FileAttributes]::Directory) -eq 0)) {
     throw "TargetDirectory must be a directory"
 }
 
@@ -115,15 +169,17 @@ foreach ($name in $directoryNames) {
 $sourceFiles = @{}
 $generatedBytes = @{}
 foreach ($name in $directoryNames) {
-    $sourceFiles += Get-RelativeFileMap (Join-Path $repoRoot $name) $name
+    foreach ($entry in (Get-RelativeFileMap ([IO.Path]::Combine($repoRoot, $name)) $name).GetEnumerator()) {
+        $sourceFiles[$entry.Key] = $entry.Value
+    }
 }
 foreach ($name in $fileNames) {
-    $source = Join-Path $repoRoot $name
-    if (Test-Path -LiteralPath $source -PathType Leaf) { $sourceFiles[$name] = $source }
+    $source = [IO.Path]::Combine($repoRoot, $name)
+    if ([IO.File]::Exists($source)) { $sourceFiles[$name] = $source }
 }
-$hooksSource = Join-Path $repoRoot ".agents\hooks.json"
-if (Test-Path -LiteralPath $hooksSource -PathType Leaf) {
-    $targetScriptsPosix = ([IO.Path]::GetFullPath((Join-Path $targetDir "scripts"))).Replace('\', '/').TrimEnd('/')
+$hooksSource = [IO.Path]::Combine($repoRoot, (".agents" + $separator + "hooks.json"))
+if ([IO.File]::Exists($hooksSource)) {
+    $targetScriptsPosix = ([IO.Path]::GetFullPath([IO.Path]::Combine($targetDir, "scripts"))).Replace('\', '/').TrimEnd('/')
     $hooksRaw = [IO.File]::ReadAllText($hooksSource, [Text.UTF8Encoding]::new($false))
     $hooksRendered = [regex]::Replace(
         $hooksRaw,
@@ -133,10 +189,11 @@ if (Test-Path -LiteralPath $hooksSource -PathType Leaf) {
     $generatedBytes["hooks.json"] = [Text.UTF8Encoding]::new($false).GetBytes($hooksRendered)
     $sourceFiles["hooks.json"] = $hooksSource
 }
-$manifestPath = Join-Path $targetDir ".harness-hub-managed.json"
+$manifestPath = [IO.Path]::Combine($targetDir, ".harness-hub-managed.json")
 $previousManifest = @{ schemaVersion = 1; files = @{} }
-if (Test-Path -LiteralPath $manifestPath) {
-    if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) { throw "Ownership manifest path conflict: $manifestPath" }
+$manifestAttr = [IO.FileInfo]::new($manifestPath).Attributes
+if ([int]$manifestAttr -ne -1) {
+    if (($manifestAttr -band [IO.FileAttributes]::Directory) -ne 0) { throw "Ownership manifest path conflict: $manifestPath" }
     $previousManifest = ConvertTo-Map ([IO.File]::ReadAllText($manifestPath, [Text.Encoding]::UTF8) | ConvertFrom-Json)
     if ($previousManifest -isnot [hashtable] -or $previousManifest.schemaVersion -ne 1 -or $previousManifest.files -isnot [hashtable]) {
         throw "Invalid harness ownership manifest: $manifestPath"
@@ -144,18 +201,29 @@ if (Test-Path -LiteralPath $manifestPath) {
 }
 $previousFiles = $previousManifest.files
 $sourceHashes = @{}
+$destHashes = @{}
+$destPaths = @{}
+$relNativePaths = @{}
 $nextFiles = @{}
-$staleFiles = @()
+$staleFiles = [System.Collections.Generic.List[string]]::new()
 foreach ($relative in $sourceFiles.Keys) {
-    $destination = Join-Path $targetDir ($relative.Replace('/', [string]$separator))
+    $relNative = if ($separator -eq '/') { $relative } else { $relative.Replace('/', [string]$separator) }
+    $relNativePaths[$relative] = $relNative
+    $destination = [IO.Path]::Combine($targetDir, $relNative)
+    $destPaths[$relative] = $destination
     Assert-TargetChild $destination
-    if (Test-Path -LiteralPath $destination -PathType Container) { throw "File/directory conflict: $relative" }
+    $destAttr = [IO.FileInfo]::new($destination).Attributes
+    $destExists = ([int]$destAttr -ne -1)
+    if ($destExists -and (($destAttr -band [IO.FileAttributes]::Directory) -ne 0)) {
+        throw "File/directory conflict: $relative"
+    }
     $sourceHash = if ($generatedBytes.ContainsKey($relative)) { Get-BytesHash $generatedBytes[$relative] } else { Get-ContentHash $sourceFiles[$relative] }
     $sourceHashes[$relative] = $sourceHash
     $unownedIdentical = $false
-    if (Test-Path -LiteralPath $destination -PathType Leaf) {
+    if ($destExists) {
+        $destHash = Get-ContentHash $destination
+        $destHashes[$relative] = $destHash
         if (-not $previousFiles.ContainsKey($relative)) {
-            $destHash = Get-ContentHash $destination
             $legacyOwnedHooks = ($relative -eq "hooks.json" -and (
                 ($previousFiles.ContainsKey(".agent/hooks.json") -and $destHash -eq [string]$previousFiles[".agent/hooks.json"]) -or
                 ($previousFiles.ContainsKey(".agents/hooks.json") -and $destHash -eq [string]$previousFiles[".agents/hooks.json"])
@@ -170,63 +238,83 @@ foreach ($relative in $sourceFiles.Keys) {
 }
 foreach ($relative in $previousFiles.Keys) {
     if ($sourceFiles.ContainsKey($relative)) { continue }
-    $destination = Join-Path $targetDir ($relative.Replace('/', [string]$separator))
+    $relNative = if ($separator -eq '/') { $relative } else { $relative.Replace('/', [string]$separator) }
+    $relNativePaths[$relative] = $relNative
+    $destination = [IO.Path]::Combine($targetDir, $relNative)
+    $destPaths[$relative] = $destination
     Assert-TargetChild $destination
-    if ((Test-Path -LiteralPath $destination -PathType Leaf) -and (Get-ContentHash $destination) -eq [string]$previousFiles[$relative]) {
-        $staleFiles += $relative
+    $destAttr = [IO.FileInfo]::new($destination).Attributes
+    if ([int]$destAttr -ne -1 -and (($destAttr -band [IO.FileAttributes]::Directory) -eq 0) -and (Get-ContentHash $destination) -eq [string]$previousFiles[$relative]) {
+        $staleFiles.Add($relative)
     }
 }
-foreach ($name in @("config.json", ".harness-hub-managed.json")) { Assert-TargetChild (Join-Path $targetDir $name) }
+foreach ($name in @("config.json", ".harness-hub-managed.json")) { Assert-TargetChild ([IO.Path]::Combine($targetDir, $name)) }
 $sourceFile = Join-Path $PSScriptRoot "config.json"
 $defaults = ConvertTo-Map ([IO.File]::ReadAllText($sourceFile, [Text.Encoding]::UTF8) | ConvertFrom-Json)
-$targetFile = Join-Path $targetDir "config.json"
+$targetFile = [IO.Path]::Combine($targetDir, "config.json")
 $merged = @{}
-if (Test-Path -LiteralPath $targetFile) {
+if ([IO.File]::Exists($targetFile)) {
     $merged = ConvertTo-Map ([IO.File]::ReadAllText($targetFile, [Text.Encoding]::UTF8) | ConvertFrom-Json)
     if ($merged -isnot [hashtable]) { throw "Existing config must be a JSON object" }
 }
 Merge-Defaults $merged $defaults
-$configBytes = [Text.UTF8Encoding]::new($false).GetBytes(($merged | ConvertTo-Json -Depth 100))
+$utf8NoBom = [Text.UTF8Encoding]::new($false)
+$configBytes = $utf8NoBom.GetBytes(($merged | ConvertTo-Json -Depth 100))
 $newManifest = @{ schemaVersion = 1; files = $nextFiles } | ConvertTo-Json -Depth 20
-$stageRoot = Join-Path $targetDir (".hhs-" + [Guid]::NewGuid().ToString("N").Substring(0, 8))
-$backupRoot = Join-Path $stageRoot "backup"
-$stageFilesRoot = Join-Path $stageRoot "files"
-$changed = @()
+$stageRoot = [IO.Path]::Combine($targetDir, (".hhs-" + [Guid]::NewGuid().ToString("N").Substring(0, 8)))
+$backupRoot = [IO.Path]::Combine($stageRoot, "backup")
+$stageFilesRoot = [IO.Path]::Combine($stageRoot, "files")
+$changed = [System.Collections.Generic.List[string]]::new()
 foreach ($relative in $sourceFiles.Keys) {
-    $destination = Join-Path $targetDir ($relative.Replace('/', [string]$separator))
-    if (-not (Test-Path -LiteralPath $destination -PathType Leaf) -or (Get-ContentHash $destination) -ne $sourceHashes[$relative]) {
-        $changed += $relative
+    if (-not $destHashes.ContainsKey($relative) -or $destHashes[$relative] -ne $sourceHashes[$relative]) {
+        $changed.Add($relative)
     }
 }
-New-Item -ItemType Directory -Force -Path $stageFilesRoot, $backupRoot | Out-Null
+$relNativePaths["config.json"] = "config.json"
+$relNativePaths[".harness-hub-managed.json"] = ".harness-hub-managed.json"
+$destPaths["config.json"] = $targetFile
+$destPaths[".harness-hub-managed.json"] = $manifestPath
+$commitTargets = [System.Collections.Generic.List[string]]::new($changed.Count + $staleFiles.Count + 2)
+if ($changed.Count -gt 0) { $commitTargets.AddRange($changed) }
+if ($staleFiles.Count -gt 0) { $commitTargets.AddRange($staleFiles) }
+$commitTargets.Add("config.json")
+$commitTargets.Add(".harness-hub-managed.json")
+
+$script:verifiedMissingPaths.Clear()
+[void][IO.Directory]::CreateDirectory($stageFilesRoot)
+[void][IO.Directory]::CreateDirectory($backupRoot)
 try {
-    foreach ($relative in $sourceFiles.Keys) {
-        $staged = Join-Path $stageFilesRoot ($relative.Replace('/', [string]$separator))
-        [void][IO.Directory]::CreateDirectory((Split-Path -Parent $staged))
+    foreach ($relative in $changed) {
+        $staged = [IO.Path]::Combine($stageFilesRoot, $relNativePaths[$relative])
+        Ensure-ParentDirectory $staged
         if ($generatedBytes.ContainsKey($relative)) {
             [IO.File]::WriteAllBytes($staged, $generatedBytes[$relative])
         } else {
             [IO.File]::Copy($sourceFiles[$relative], $staged, $true)
         }
     }
-    $manifestStaged = Join-Path $stageRoot "manifest.json"
-    [IO.File]::WriteAllText($manifestStaged, $newManifest, [Text.UTF8Encoding]::new($false))
-    $configStaged = Join-Path $stageRoot "config.json"
+    $manifestStaged = [IO.Path]::Combine($stageRoot, "manifest.json")
+    [IO.File]::WriteAllText($manifestStaged, $newManifest, $utf8NoBom)
+    $configStaged = [IO.Path]::Combine($stageRoot, "config.json")
     [IO.File]::WriteAllBytes($configStaged, $configBytes)
-    if (Test-Path -LiteralPath $targetFile -PathType Leaf) {
-        Copy-Item -LiteralPath $targetFile -Destination (Join-Path $targetDir ("config.json.bak_" + [Guid]::NewGuid().ToString("N")))
+    if ([IO.File]::Exists($targetFile)) {
+        [IO.File]::Copy($targetFile, ([IO.Path]::Combine($targetDir, ("config.json.bak_" + [Guid]::NewGuid().ToString("N")))), $true)
     }
     $rollback = @{}
-    foreach ($relative in ($changed + $staleFiles + @("config.json", ".harness-hub-managed.json"))) {
-        $destination = Join-Path $targetDir ($relative.Replace('/', [string]$separator))
-        if (Test-Path -LiteralPath $destination -PathType Leaf) {
-            $backup = Join-Path $backupRoot ($relative.Replace('/', [string]$separator))
-            [void][IO.Directory]::CreateDirectory((Split-Path -Parent $backup))
+    foreach ($relative in $commitTargets) {
+        $destination = $destPaths[$relative]
+        $destAttr = [IO.FileInfo]::new($destination).Attributes
+        if ([int]$destAttr -ne -1) {
+            if (($destAttr -band [IO.FileAttributes]::Directory) -ne 0) {
+                throw "File/directory conflict during commit: $relative"
+            }
+            $backup = [IO.Path]::Combine($backupRoot, $relNativePaths[$relative])
+            Ensure-ParentDirectory $backup
             [IO.File]::Copy($destination, $backup, $true)
             $rollback[$relative] = $backup
-        } elseif (Test-Path -LiteralPath $destination) { throw "File/directory conflict during commit: $relative" }
+        }
     }
-    New-Item -ItemType Directory -Force -Path $targetDir | Out-Null
+    [void][IO.Directory]::CreateDirectory($targetDir)
     try {
         # Deterministic failure injection is used only by the isolated installer rollback test.
         $failureThreshold = 0
@@ -236,29 +324,37 @@ try {
         }
         $committedCopies = 0
         foreach ($relative in $changed) {
-            $destination = Join-Path $targetDir ($relative.Replace('/', [string]$separator))
-            [void][IO.Directory]::CreateDirectory((Split-Path -Parent $destination))
-            Copy-Item -LiteralPath (Join-Path $stageFilesRoot ($relative.Replace('/', [string]$separator))) -Destination $destination -Force
+            $destination = $destPaths[$relative]
+            Ensure-ParentDirectory $destination
+            Copy-FileFast ([IO.Path]::Combine($stageFilesRoot, $relNativePaths[$relative])) $destination
             $committedCopies++
             if ($failureThreshold -gt 0 -and $committedCopies -ge $failureThreshold) {
                 throw "Injected test failure after $committedCopies committed file copy/copies"
             }
         }
-        foreach ($relative in $staleFiles) { Remove-Item -LiteralPath (Join-Path $targetDir ($relative.Replace('/', [string]$separator))) -Force }
-        Copy-Item -LiteralPath $configStaged -Destination $targetFile -Force
-        Copy-Item -LiteralPath $manifestStaged -Destination $manifestPath -Force
+        foreach ($relative in $staleFiles) { Remove-FileFast $destPaths[$relative] }
+        Copy-FileFast $configStaged $targetFile
+        Copy-FileFast $manifestStaged $manifestPath
     } catch {
-        foreach ($relative in ($changed + $staleFiles + @("config.json", ".harness-hub-managed.json"))) {
-            $destination = Join-Path $targetDir ($relative.Replace('/', [string]$separator))
+        foreach ($relative in $commitTargets) {
+            $destination = $destPaths[$relative]
             if ($rollback.ContainsKey($relative)) {
-                [void][IO.Directory]::CreateDirectory((Split-Path -Parent $destination))
-                Copy-Item -LiteralPath $rollback[$relative] -Destination $destination -Force
-            } elseif (Test-Path -LiteralPath $destination -PathType Leaf) { Remove-Item -LiteralPath $destination -Force }
+                Ensure-ParentDirectory $destination
+                Copy-FileFast $rollback[$relative] $destination
+            } elseif ([IO.File]::Exists($destination)) {
+                Remove-FileFast $destination
+            }
         }
         throw
     }
 } finally {
-    if (Test-Path -LiteralPath $stageRoot) { Remove-Item -LiteralPath $stageRoot -Recurse -Force }
+    if ([IO.Directory]::Exists($stageRoot)) {
+        try {
+            [IO.Directory]::Delete($stageRoot, $true)
+        } catch {
+            Remove-Item -LiteralPath $stageRoot -Recurse -Force
+        }
+    }
 }
 # Portable destinations never import sessions into the user's global profile.
 if (-not $SkipSessionRestore -and -not $PSBoundParameters.ContainsKey("TargetDirectory") -and
