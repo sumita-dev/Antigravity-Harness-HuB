@@ -506,3 +506,105 @@ def test_verify_file_paths_blocks_relative_suffix_bypasses_and_draft_dirs(tmp_pa
         assert blocked in res["missing_paths"], f"Expected {blocked} to stay in missing_paths"
         assert blocked not in res["verified_paths"]
 
+
+def test_verify_file_paths_bare_filename_no_cross_line_or_preposition_false_positives(tmp_path: Path) -> None:
+    """Stop hook FP remediation: bare runtime/absent filenames in Step 454 prose are not false-flagged."""
+    setup_script = tmp_path / "setup" / "setup.ps1"
+    setup_script.parent.mkdir(parents=True, exist_ok=True)
+    setup_script.write_text("# setup\n", encoding="utf-8")
+
+    step_454_prose = (
+        "Đã hoàn thành cập nhật `setup/setup.ps1`:\n"
+        "- Quản lý manifest `.harness-hub-managed.json` được sinh ra tại thư mục đích khi cài đặt.\n"
+        "- Gate `feature_list.json`: SKIPPED do không có `feature_list.json`.\n"
+        "- Runtime-generated `runtime_state.json` in target directory (`does not exist` in source repo).\n"
+        "- Kết quả kiểm thử: 482 passed in 204.12s."
+    )
+    res = verify_file_paths(step_454_prose, base_dir=tmp_path)
+    assert res["valid"] is True
+    assert res["missing_paths"] == []
+    assert "setup/setup.ps1" in res["verified_paths"]
+
+    # Even without explicit proposal keywords on adjacent lines, "passed in 204.12s" must not bleed across lines
+    cross_line_prose = (
+        "- Ghi chú cấu hình `.harness-hub-managed.json`.\n"
+        "- Đã hoàn thành kiểm thử: 120 passed in 204.12s."
+    )
+    res_cross = verify_file_paths(cross_line_prose, base_dir=tmp_path)
+    assert res_cross["valid"] is True
+    assert res_cross["missing_paths"] == []
+
+    # Full audit_response with matching execution log approves cleanly
+    logs = "python -m pytest -q -> 482 passed in 204.12s\nCommand exited with code 0"
+    audit = audit_response(step_454_prose, base_dir=tmp_path, execution_logs=logs)
+    assert audit.verdict == "APPROVE"
+    assert audit.missing_paths == []
+
+
+def test_verify_file_paths_preserves_asserted_missing_bare_and_explicit_paths(tmp_path: Path) -> None:
+    """Stop hook FP remediation must preserve detection of asserted missing bare files and explicit paths."""
+    ghost_uri = f"file:///{(tmp_path / 'src' / 'fabricated.py').as_posix()}"
+    text = (
+        "Đã sửa tại `missing_handler.py` và triển khai xong logic trong `ghost_module.py`.\n"
+        "Stored inside file `ghost_cfg.json`.\n"
+        f"Chi tiết xem `src/nonexistent_api.py` và [fabricated]({ghost_uri})."
+    )
+    res = verify_file_paths(text, base_dir=tmp_path)
+    assert res["valid"] is False
+    for expected_missing in (
+        "missing_handler.py",
+        "ghost_module.py",
+        "ghost_cfg.json",
+        "src/nonexistent_api.py",
+    ):
+        assert expected_missing in res["missing_paths"]
+    assert any("fabricated.py" in p for p in res["missing_paths"])
+
+
+def test_verify_file_paths_direct_transitive_verbs_and_anti_bypass_probes(tmp_path: Path) -> None:
+    """Critic fixes 1 & 2: direct transitive assertions and bypass probes with runtime/absent words must block."""
+    # Direct transitive verbs without intermediate preposition
+    direct_cases = [
+        ("See `ghost.py` for implementation details.", "ghost.py"),
+        ("Check `ghost.py` for details.", "ghost.py"),
+        ("Implemented `ghost.py` for auth.", "ghost.py"),
+        ("Đã kiểm tra `missing.py`.", "missing.py"),
+    ]
+    for prose, missing_name in direct_cases:
+        res = verify_file_paths(prose, base_dir=tmp_path)
+        assert res["valid"] is False, f"Expected block for: {prose}"
+        assert missing_name in res["missing_paths"], f"Missing {missing_name} for: {prose}"
+
+    # Adversarial bypass probes mixing edit assertions with runtime/absent/target words
+    bypass_probes = [
+        ("Đã sửa `fake.py` để sinh ra báo cáo JSON.", "fake.py"),
+        ("Modified `ghost.py` in target folder to fix auth.", "ghost.py"),
+        ("No manifest errors found when editing `ghost_cfg.json`.", "ghost_cfg.json"),
+        ("The absent feature was fixed in `ghost_cfg.json`.", "ghost_cfg.json"),
+        ("Đã sửa file manifest `fake.json` tại thư mục không tồn tại.", "fake.json"),
+    ]
+    for prose, missing_name in bypass_probes:
+        res = verify_file_paths(prose, base_dir=tmp_path)
+        assert res["valid"] is False, f"Bypass probe must block: {prose}"
+        assert missing_name in res["missing_paths"], f"Missing {missing_name} for: {prose}"
+
+
+def test_verify_file_paths_multiline_proposal_intro_line(tmp_path: Path) -> None:
+    """Critic fix 3: bullet items under a proposal header ending with ':' inherit proposal exemption."""
+    proposal_list = (
+        "Cần tạo file mới:\n"
+        "- Thêm cấu hình vào `new_only.json`."
+    )
+    res_prop = verify_file_paths(proposal_list, base_dir=tmp_path)
+    assert res_prop["valid"] is True
+    assert res_prop["missing_paths"] == []
+
+    # Non-proposal header must NOT exempt an asserted missing file in a bullet item
+    assertion_list = (
+        "Đã hoàn thành cập nhật hệ thống:\n"
+        "- Đã sửa tại `missing_handler.py`."
+    )
+    res_assert = verify_file_paths(assertion_list, base_dir=tmp_path)
+    assert res_assert["valid"] is False
+    assert "missing_handler.py" in res_assert["missing_paths"]
+

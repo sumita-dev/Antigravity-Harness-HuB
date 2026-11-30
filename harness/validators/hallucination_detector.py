@@ -366,14 +366,14 @@ EXPLICIT_PATH_PROPOSAL_OR_DELETION_PATTERNS = [
 
 # Các pattern khẳng định tồn tại / đã sửa / tham chiếu trực tiếp (Assertion / Past / Location)
 ASSERTION_PATTERNS = [
-    r"\b(?:đã\s+)?(?:sửa|chỉnh\s+sửa|thay\s+đổi|cập\s+nhật|fix|khắc\s+phục|hoàn\s+thành|triển\s+khai|viết\s+xong)\s+(?:ở|tại|trong|tệp|file)?\b",
-    r"\b(?:xem|đọc|kiểm\s+tra|tham\s+khảo|mở|tìm|tra\s+cứu)\s+(?:trong|tại|file|tệp|ở)?\b",
+    r"\b(?:đã\s+)?(?:sửa|chỉnh\s+sửa|thay\s+đổi|cập\s+nhật|fix|khắc\s+phục|hoàn\s+thành|triển\s+khai|viết\s+xong)\s+(?:ở|tại|trong|vào|tệp|file|module|script|config)\b",
+    r"\b(?:xem|đọc|kiểm\s+tra|tham\s+khảo|mở|tìm|tra\s+cứu)\s+(?:ở|tại|trong|tệp|file|module|script|config)\b",
     r"\b(?:được\s+)?(?:định\s+nghĩa|khai\s+báo|chứa|lưu|cấu\s+hình|nằm)\s+(?:trong|tại|ở)\b",
-    r"\b(?:trong|tại|ở|vào|từ)\s+(?:file|tệp|module)\b",
-    r"\b(?:modified|updated|edited|fixed|resolved|refactored|implemented|completed)\s+(?:in|at|inside)?\b",
-    r"\b(?:see|look\s+at|check|inspect|examine|read|refer\s+to|reference)\s+(?:in|at|inside)?\b",
-    r"\b(?:defined|declared|located|found|stored|configured|resides?)\s+(?:in|at|inside)\b",
-    r"\b(?:in|inside|within|at|from)\s+(?:file|module)?\b",
+    r"\b(?:trong|tại|ở|vào|từ)\s+(?:file|tệp|module|script|config)\b",
+    r"\b(?:modified|updated|edited|fixed|resolved|refactored|implemented|completed)\s+(?:in|at|inside|within|file|module|script|config)\b",
+    r"\b(?:see|look\s+at|check|inspect|examine|read|refer\s+to|reference)\s+(?:in|at|inside|within|file|module|script|config)\b",
+    r"\b(?:defined|declared|located|found|stored|configured|resides?)\s+(?:in|at|inside|within)\b",
+    r"\b(?:in|inside|within|at|from)\s+(?:file|module|script|config)\b",
     r"\b(?:already\s+exists?|currently\s+in)\b",
 ]
 
@@ -428,20 +428,91 @@ def _is_asserted_bare_file(text: str, filename: str) -> bool:
     if not matches:
         return False
 
+    fn_lower_esc = re.escape(filename.lower())
+    fn_tok_re = rf"(?:`{fn_lower_esc}`|{fn_lower_esc})"
+    fn_tok_bounded = fn_tok_re + r"(?=[\s.,;:!?)\]}]|$)"
+
+    direct_target_pat = (
+        r"\b(?:in|at|inside|within|from|tại|trong|ở|vào|từ|"
+        r"(?:đã\s+)?(?:sửa|chỉnh\s+sửa|thay\s+đổi|cập\s+nhật|fix|khắc\s+phục|hoàn\s+thành|triển\s+khai|viết\s+xong|"
+        r"xem|đọc|kiểm\s+tra|tham\s+khảo|mở|tìm|tra\s+cứu)|"
+        r"modified|updated|edited|editing|fixed|resolved|refactored|implemented|completed|"
+        r"see|look\s+at|check|checked|inspect|examine|read|refer\s+to|reference)\s+"
+        r"(?:the\s+)?(?:file|tệp|module|script|config)?\s*"
+        + fn_tok_bounded
+    )
+
+    # Filename-bound absence & passive runtime-generation exemptions
+    fn_absence_patterns = (
+        rf"\b(?:không\s+(?:có|tồn\s+tại|tìm\s+thấy|chứa|dùng|cần)|"
+        rf"chưa\s+(?:có|tồn\s+tại|tạo)|missing|absent|without|no)\s+"
+        rf"(?:the\s+)?(?:file|tệp|config|manifest)?\s*{fn_tok_bounded}",
+        rf"{fn_tok_re}\s+(?:không\s+(?:có|tồn\s+tại)|(?:does\s+not|doesn't)\s+exist|is\s+(?:missing|absent))\b",
+    )
+    fn_runtime_patterns = (
+        rf"{fn_tok_re}\s+(?:được\s+(?:sinh|tạo)\s+(?:ra\s+)?(?:động\s+|tự\s+động\s+)?(?:lúc|khi|trong|bởi|tại)|"
+        rf"is\s+generated\s+(?:at\s+runtime|during|dynamically|by|in))\b",
+        rf"\b(?:manifest|tệp|file|cấu\s+hình)[^.\r\n]{{0,40}}{fn_tok_re}\s*(?:\([^)\r\n]*\)\s*)?"
+        rf"(?:được\s+(?:tạo|sinh)|generated\s+(?:at\s+runtime|during)|(?:tạo\s+)?(?:lúc|khi)\s+cài\s+đặt)",
+    )
+    edit_assertion_on_fn_pat = (
+        r"\b(?:(?:đã\s+)?(?:sửa|chỉnh\s+sửa|thay\s+đổi|cập\s+nhật|fix|khắc\s+phục|hoàn\s+thành|triển\s+khai|viết\s+xong)|"
+        r"modified|updated|edited|editing|fixed|resolved|refactored|implemented|completed)\s+"
+        r"(?:ở|tại|trong|vào|in|at|inside|within)?\s*"
+        r"(?:the\s+)?(?:file|tệp|module|script|config|manifest)?\s*"
+        + fn_tok_bounded
+    )
+
     has_assertion = False
     for m in matches:
-        start_pos = max(0, m.start() - 120)
-        end_pos = min(len(text), m.end() + 120)
+        line_start = text.rfind("\n", 0, m.start()) + 1
+        line_end = text.find("\n", m.end())
+        if line_end == -1:
+            line_end = len(text)
+        current_line = text[line_start:line_end]
+        start_pos = max(line_start, m.start() - 100)
+        end_pos = min(line_end, m.end() + 100)
         snippet = text[start_pos:end_pos]
         snippet_lower = snippet.lower()
+        before_and_fn_lower = snippet_lower[: max(0, m.end() - start_pos)]
 
-        # Kiểm tra proposal trước: nếu là đề xuất tương lai -> bỏ qua match này
-        is_proposal = any(re.search(pat, snippet_lower) for pat in PROPOSAL_PATTERNS)
+        # Kiểm tra proposal / deletion trên dòng hiện tại hoặc dòng tiêu đề danh sách ngay phía trên
+        is_proposal = any(
+            re.search(pat, snippet_lower)
+            for pat in (*PROPOSAL_PATTERNS, *EXPLICIT_PATH_PROPOSAL_OR_DELETION_PATTERNS)
+        )
+        if not is_proposal and re.match(r"^\s*(?:[-*+]|\d+\.)\s+", current_line):
+            prev_lines = text[:line_start].splitlines()[-2:]
+            for prev_ln in reversed(prev_lines):
+                stripped = prev_ln.strip()
+                if not stripped:
+                    continue
+                if stripped.endswith(":") and any(
+                    re.search(pat, stripped.lower())
+                    for pat in (*PROPOSAL_PATTERNS, *EXPLICIT_PATH_PROPOSAL_OR_DELETION_PATTERNS)
+                ):
+                    is_proposal = True
+                break
+
+        # Miễn trừ ngữ cảnh vắng mặt hoặc sinh động gắn chặt với chính `filename`
+        if not is_proposal and any(re.search(pat, snippet_lower) for pat in fn_absence_patterns):
+            is_proposal = True
+        if not is_proposal and any(re.search(pat, snippet_lower) for pat in fn_runtime_patterns):
+            is_proposal = True
+        if (
+            not is_proposal
+            and re.search(r"\b(?:runtime-generated|generated\s+at\s+runtime)\b", snippet_lower)
+            and not re.search(edit_assertion_on_fn_pat, before_and_fn_lower)
+        ):
+            is_proposal = True
+
         if is_proposal:
             continue
 
-        # Kiểm tra assertion: nếu có chỉ dấu khẳng định sự tồn tại hoặc đã thao tác
-        is_assertion = any(re.search(pat, snippet_lower) for pat in ASSERTION_PATTERNS)
+        # Kiểm tra assertion trong phạm vi cùng dòng: pattern gắn file/vị trí hoặc đứng liền trước filename
+        is_assertion = bool(re.search(direct_target_pat, snippet_lower)) or any(
+            re.search(pat, snippet_lower) for pat in ASSERTION_PATTERNS
+        )
         if is_assertion:
             has_assertion = True
             break
