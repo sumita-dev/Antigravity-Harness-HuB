@@ -23,6 +23,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 import time
 from typing import Any
 
@@ -1483,44 +1484,45 @@ def test_t12_global_vs_workspace_hook_deferral_and_external_leak(
     assert is_external_non_triad_workspace({"workspacePaths": [str(ws_dir)]}, global_triad_script) is False
 
     # (b) External non-Harness folder without .agents/hooks.json or Triad GEMINI.md is exempted from global Triad enforcement
-    external_folder = tmp_path / "Tiktok_Chang_Vlog"
-    external_folder.mkdir()
-    assert _should_defer_global_hook_to_workspace(
-        {"workspacePaths": [str(external_folder)]},
-        global_hook_script,
-    ) is False
-    assert is_external_non_triad_workspace(
-        {"workspacePaths": [str(external_folder)]},
-        global_triad_script,
-    ) is True
-    # Workspace script copy (is_global_copy == False) still returns False so direct unit tests enforce Triad
-    assert is_external_non_triad_workspace(
-        {"workspacePaths": [str(external_folder)]},
-        ws_dir / "scripts" / "enforce_triad_process_hook.py",
-    ) is False
+    with tempfile.TemporaryDirectory() as ext_tmp:
+        external_folder = Path(ext_tmp) / "Tiktok_Chang_Vlog"
+        external_folder.mkdir()
+        assert _should_defer_global_hook_to_workspace(
+            {"workspacePaths": [str(external_folder)]},
+            global_hook_script,
+        ) is False
+        assert is_external_non_triad_workspace(
+            {"workspacePaths": [str(external_folder)]},
+            global_triad_script,
+        ) is True
+        # Workspace script copy (is_global_copy == False) still returns False so direct unit tests enforce Triad
+        assert is_external_non_triad_workspace(
+            {"workspacePaths": [str(external_folder)]},
+            ws_dir / "scripts" / "enforce_triad_process_hook.py",
+        ) is False
 
-    ext_transcript = _write_jsonl(
-        tmp_path / "t12_ext.jsonl",
-        [
-            {"type": "USER_INPUT", "source": "USER_EXPLICIT", "content": "Add .gitignore in video folder"},
+        ext_transcript = _write_jsonl(
+            tmp_path / "t12_ext.jsonl",
+            [
+                {"type": "USER_INPUT", "source": "USER_EXPLICIT", "content": "Add .gitignore in video folder"},
+                {
+                    "type": "PLANNER_RESPONSE",
+                    "role": "model",
+                    "tool_calls": [
+                        {
+                            "name": "write_file",
+                            "args": {"Path": str(external_folder / ".gitignore"), "Content": "*.mp4\n"},
+                        }
+                    ],
+                    "content": "Created .gitignore.",
+                },
+            ],
+        )
+        monkeypatch.setattr(enforce_triad_process_hook, "__file__", str(global_triad_script))
+        assert enforce_triad_process_hook.evaluate_hook_payload(
             {
-                "type": "PLANNER_RESPONSE",
-                "role": "model",
-                "tool_calls": [
-                    {
-                        "name": "write_file",
-                        "args": {"Path": str(external_folder / ".gitignore"), "Content": "*.mp4\n"},
-                    }
-                ],
-                "content": "Created .gitignore.",
-            },
-        ],
-    )
-    monkeypatch.setattr(enforce_triad_process_hook, "__file__", str(global_triad_script))
-    assert enforce_triad_process_hook.evaluate_hook_payload(
-        {
-            "transcriptPath": str(ext_transcript),
-            "workspacePaths": [str(external_folder)],
-            "terminationReason": "NO_TOOL_CALL",
-        }
-    ) == {"decision": "allow"}
+                "transcriptPath": str(ext_transcript),
+                "workspacePaths": [str(external_folder)],
+                "terminationReason": "NO_TOOL_CALL",
+            }
+        ) == {"decision": "allow"}
