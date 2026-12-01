@@ -243,7 +243,29 @@ _SHELL_SEGMENT_SPLIT_RE = re.compile(r"\s*(?:&&|\|\||;|\r?\n)\s*")
 
 
 SHELL_EXEMPT_PATH_RE = re.compile(
-    r"(?:^|[\s\"'\\/])(?:\.brain|brain|obsidian|wiki|memory)[\\/]",
+    r"(?:^|[\s\"'\\/])(?:\.brain|brain|scratch|obsidian|wiki|memory)[\\/]",
+    re.IGNORECASE,
+)
+_SHELL_PATH_TRAVERSAL_RE = re.compile(r"(?:^|[\\/])\.\.(?:[\\/]|$)")
+_SHELL_GEMINI_EXTERNAL_RE = re.compile(
+    r"^(?:[A-Za-z]:[\\/]|/|~[\\/]|(?:\$env:USERPROFILE|\$HOME)[\\/])(?:[^\r\n]*?[\\/])?\.gemini[\\/](?:config|backups|antigravity[\\/]brain)(?:[\\/]|$)",
+    re.IGNORECASE,
+)
+_PS_ANY_ASSIGN_RE = re.compile(
+    r"(?<!\w)(\$[A-Za-z_][A-Za-z0-9_]*)\s*(\+?=)\s*([^\r\n;]+)",
+)
+_PS_SIMPLE_LITERAL_SINGLE_RE = re.compile(r"^'([^'\r\n]+)'$")
+_PS_SIMPLE_LITERAL_DOUBLE_RE = re.compile(
+    r'^"((?:(?:\$env:USERPROFILE|\$HOME)(?=[\\/]))?[^"$`\r\n]+)"$',
+    re.IGNORECASE,
+)
+_PS_VAR_REF_RE = re.compile(
+    r"(?<!\w)(\$(?!env:|home\b|null\b|true\b|false\b)[A-Za-z_][A-Za-z0-9_]*)(?:[\\/][^\s\"'|;&\r\n]+)?",
+    re.IGNORECASE,
+)
+_SHELL_EXTERNAL_DIR_TOKEN_RE = re.compile(
+    r"[\"']((?:[A-Za-z]:[\\/]|/|~[\\/]|(?:\$env:USERPROFILE|\$HOME)[\\/])(?:[^\"'\r\n]*?[\\/])?\.gemini[\\/](?:config|backups|antigravity[\\/]brain)(?:[\\/][^\"'\r\n]*)?)[\"']"
+    r"|(?:^|\s)((?:[A-Za-z]:[\\/]|/|~[\\/]|(?:\$env:USERPROFILE|\$HOME)[\\/])(?:[^\s\"'|;&\r\n]*?[\\/])?\.gemini[\\/](?:config|backups|antigravity[\\/]brain)(?:[\\/][^\s\"'|;&\r\n]*)?)(?=$|\s|[;|&])",
     re.IGNORECASE,
 )
 
@@ -252,13 +274,71 @@ def _is_exempt_shell_target(target: str) -> bool:
     cleaned = target.strip().strip("\"'")
     if not cleaned:
         return False
+    if _SHELL_PATH_TRAVERSAL_RE.search(cleaned):
+        return False
+    if _SHELL_GEMINI_EXTERNAL_RE.search(cleaned):
+        return True
     return bool(SHELL_EXEMPT_PATH_RE.search(cleaned)) or is_exempt_orchestrator_path(cleaned)
+
+
+def _extract_ps_var_assignments(cmd_line: str) -> tuple[dict[str, list[str]], set[str]]:
+    """Collect literal string assignments per PowerShell variable and mark dynamic/appended vars tainted."""
+    var_map: dict[str, list[str]] = {}
+    tainted: set[str] = set()
+    for m in _PS_ANY_ASSIGN_RE.finditer(cmd_line):
+        var_name = m.group(1).lower()
+        op = m.group(2)
+        rhs = m.group(3).strip()
+        if op == "+=":
+            tainted.add(var_name)
+            continue
+        m_single = _PS_SIMPLE_LITERAL_SINGLE_RE.fullmatch(rhs)
+        m_double = _PS_SIMPLE_LITERAL_DOUBLE_RE.fullmatch(rhs) if not m_single else None
+        if m_single:
+            val = m_single.group(1).strip()
+            if val:
+                var_map.setdefault(var_name, []).append(val)
+            else:
+                tainted.add(var_name)
+        elif m_double:
+            val = m_double.group(1).strip()
+            if val:
+                var_map.setdefault(var_name, []).append(val)
+            else:
+                tainted.add(var_name)
+        else:
+            tainted.add(var_name)
+    return var_map, tainted
+
+
+def _expand_ps_var_target(
+    token: str,
+    var_map: dict[str, list[str]],
+    tainted: set[str],
+) -> list[str]:
+    """Expand a PowerShell variable target into all assigned literal values (fail-closed if tainted/unknown)."""
+    cleaned = token.strip().strip("\"'")
+    m = re.match(r"^(\$[A-Za-z_][A-Za-z0-9_]*)([\\/].*)?$", cleaned)
+    if not m:
+        return [cleaned] if cleaned else []
+    var_key = m.group(1).lower()
+    if var_key in ("$home",):
+        return [cleaned]
+    suffix = m.group(2) or ""
+    if var_key in tainted:
+        return [cleaned]
+    assigned = var_map.get(var_key)
+    if not assigned:
+        return [cleaned]
+    return [f"{val.rstrip('/\\')}{suffix}" for val in assigned]
 
 
 def _is_shell_file_mutation(cmd_line: str) -> bool:
     """Detect direct file-writing patterns inside run_command outside exempt paths (per-segment, no bypass)."""
     if not cmd_line or not cmd_line.strip():
         return False
+
+    var_map, tainted_vars = _extract_ps_var_assignments(cmd_line)
 
     for seg in _SHELL_SEGMENT_SPLIT_RE.split(cmd_line):
         seg_s = seg.strip()
@@ -277,15 +357,33 @@ def _is_shell_file_mutation(cmd_line: str) -> bool:
         if not has_cmd_mut and not redir_targets:
             continue
 
-        targets: list[str] = list(redir_targets)
+        raw_targets: list[str] = list(redir_targets)
         for m in _SHELL_TARGET_FLAG_RE.finditer(seg_s):
             t = m.group(1).strip()
-            if t and t not in targets:
-                targets.append(t)
+            if t and t not in raw_targets:
+                raw_targets.append(t)
         for m in _SHELL_PATH_TOKEN_RE.finditer(seg_s):
             t = (m.group(1) or m.group(2) or "").strip()
-            if t and t not in targets:
-                targets.append(t)
+            if t and t not in raw_targets:
+                raw_targets.append(t)
+        for m in _SHELL_EXTERNAL_DIR_TOKEN_RE.finditer(seg_s):
+            t = (m.group(1) or m.group(2) or "").strip()
+            if t and t not in raw_targets:
+                raw_targets.append(t)
+        if has_cmd_mut:
+            for m in _PS_VAR_REF_RE.finditer(seg_s):
+                prefix_low = seg_s[: m.start()].rstrip(" \"'").lower()
+                if prefix_low.endswith(("-value", "-encoding")):
+                    continue
+                t = m.group(0).strip()
+                if t and t not in raw_targets:
+                    raw_targets.append(t)
+
+        targets: list[str] = []
+        for raw_t in raw_targets:
+            for expanded_t in _expand_ps_var_target(raw_t, var_map, tainted_vars):
+                if expanded_t and expanded_t not in targets:
+                    targets.append(expanded_t)
 
         # Exempt ONLY when we have explicit target(s) and ALL targets are exempt paths
         if targets and all(_is_exempt_shell_target(t) for t in targets):

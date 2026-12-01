@@ -1,6 +1,6 @@
 # Native Readiness
 
-Antigravity E2E: NOT_VERIFIED (chu trình sản phẩm app/marketing E2E đầy đủ chưa smoke trọn vòng); tuy nhiên 4 năng lực lõi Antigravity 2.0 (`invoke_subagent`/`manage_subagents`/`send_message`, Read-only Sandbox `TypeName="research"`, Browser local preview `TypeName="browser"`, và `Workspace="share"` worktree) đã đạt `OBSERVED` trong đợt smoke 2026-11-15 (xem chi tiết ở cuối tài liệu). Repo tests và CLI execution chỉ chứng minh checkpoint/CLI/tool behavior cục bộ.
+Antigravity E2E: **OBSERVED** (đã xác minh live E2E trọn vòng cho cả `workflows/app_triad.py` và `workflows/marketing_triad.py` trên Antigravity 2.0 tại commit `5bd736a`, bổ sung cùng 4 năng lực lõi đã `OBSERVED` từ đợt smoke 2026-11-15). Chính sách vận hành hiện hành áp dụng **30-Day Feature Freeze** cho lớp Hook/Regex (chỉ chấp nhận bugfix hoặc cắt false-positive, không thêm hook hay regex chặn mới). Repo tests và CLI execution chỉ chứng minh checkpoint/CLI/tool behavior cục bộ.
 
 | State | Nghĩa |
 | --- | --- |
@@ -14,7 +14,7 @@ Antigravity E2E: NOT_VERIFIED (chu trình sản phẩm app/marketing E2E đầy 
 | Capability | Trạng thái hiện tại | Evidence đã quan sát / cần bổ sung |
 | --- | --- | --- |
 | Native subagent dispatch | OBSERVED (2026-11-15) | Đã gọi thực tế `invoke_subagent` (`research`, `self`, `browser`), `manage_subagents`, `send_message` |
-| Independent context/actor | OBSERVED (2026-11-15) | Runtime tạo conversationId tách biệt cho từng SubAgent; E2E trọn vòng app/marketing vẫn cần verify thêm |
+| Independent context/actor | OBSERVED (2026-11-15; Live E2E commit `5bd736a`) | Runtime tạo conversationId tách biệt cho từng SubAgent; E2E trọn vòng app/marketing đã xác minh `OBSERVED` tại commit `5bd736a` |
 | File read/artifact write/source write | OBSERVED (2026-11-15) | `TypeName="research"` vô hiệu hóa native write tools; `TypeName="self"` giữ quyền ghi |
 | Terminal/process | OBSERVED (2026-11-15) | Command/cwd/exit/log thật, tách biệt khỏi quyền file-write |
 | Browser local preview | OBSERVED (2026-11-15) | Xác minh `http://127.0.0.1:18923/index.html`, click DOM + `BROWSER_HOST_FACTS` + screenshot; `file://` bị chặn |
@@ -22,7 +22,7 @@ Antigravity E2E: NOT_VERIFIED (chu trình sản phẩm app/marketing E2E đầy 
 | MCP/search/platform access | DECLARED | Inventory/connectivity/source evidence, ghi missing quota/token/coverage |
 | Config model tiers | DECLARED | Lựa chọn chuẩn Antigravity 2.0 (`inherit`, `pro`, `flash`, `flash_lite`) trong `configs/harness_config.json` |
 | Sandbox enforcement | OBSERVED (2026-11-15) | Đã xác nhận read-only sandbox cho `TypeName="research"` và worktree cô lập cho `Workspace="share"` |
-| Native app/marketing E2E | NOT_VERIFIED | Hai smoke recipes dưới cần chạy trọn gate với artifacts hiện tại |
+| Native app/marketing E2E | OBSERVED (commit `5bd736a`) | `workflows/app_triad.py`: `final_status: APPROVED`, worktree `workflow-self-5f555fa5`, commit `4c5b519f`, 12/12 passed; `workflows/marketing_triad.py`: `final_status: APPROVED`, 4 HTTP 200 claims từ `docs.pytest.org`, Compliance Critic (`research`) verify độc lập 4/4 PASS |
 
 Không gộp tool access và write_tools: terminal/MCP/browser có schema/quyền riêng. OBSERVED ở Codex không tự chuyển capability Antigravity thành OBSERVED.
 
@@ -53,7 +53,7 @@ Runtime .brain/ hoàn toàn gitignored; integrity scanning source bỏ generated
 
 ## Local execution receipts (schema 3 app)
 
-App checkpoint schema 3 giữ receipts do local runner tạo cho argv/cwd/exit/output hashes và current manifest; marketing giữ schema 1. Tests của receipt store chỉ quan sát hành vi local, không chứng minh native dispatch, actor identity, model availability hoặc browser. Model policy export resolve config tier và vẫn DECLARED. Native Antigravity E2E vẫn NOT_VERIFIED.
+App checkpoint schema 3 giữ receipts do local runner tạo cho argv/cwd/exit/output hashes và current manifest; marketing giữ schema 1. Tests của receipt store chỉ quan sát hành vi local, không chứng minh native dispatch, actor identity, model availability hoặc browser. Model policy export resolve config tier và vẫn DECLARED. Native Antigravity E2E đã đạt `OBSERVED` qua phiên live workflow tại commit `5bd736a` (chi tiết ở cuối tài liệu).
 
 Dùng CLI schema 3 theo `docs/app-workflow-guide.md`; không tái dùng payload report schema 2 để claim runner verification. Chi tiết optional requirement/task/AC/verification mapping, dependency APPROVED, bounded skill composition và Chief-only decomposition ở `docs/upgrade-policy.md`.
 
@@ -67,3 +67,16 @@ Portable installer checks ran against isolated temporary targets, including firs
 - **Read-only Sandbox (`TypeName="research"`):** `OBSERVED` — Subagent `research` bị vô hiệu hóa hoàn toàn native write tools (`write_file`, `edit_file`), chỉ còn công cụ đọc/tìm kiếm.
 - **Browser local preview (`TypeName="browser"`):** `OBSERVED` — Xác nhận `file://` bị chặn (`ERR_DISALLOWED_URL`), phục vụ qua HTTP `http://127.0.0.1:18923/index.html` thành công, xác minh click đổi trạng thái `STATUS: OK` -> `VERIFIED_BY_CLICK` (`BROWSER_HOST_FACTS` khớp `visited_origins: http://127.0.0.1:18923`, screenshot `final_step_12.png`, 0 console errors), và giữ `browser` idle không cần `kill_all`.
 - **Branch/worktree checkout (`Workspace="share"`):** `OBSERVED` — Đã gọi `invoke_subagent` với `TypeName="self"`, `Workspace="share"` (`dfcf0c91-87cf-44fd-800c-e7b6e22c6347`) trên git repo `smoke-triad-app` (`44c719d [master]`). Runtime tự tạo git worktree cô lập tại `C:\Users\<user>\.gemini\antigravity\worktrees\d4efd1d9-2c3a-461b-bede-69e3c31a8f35\subagent-Builder-Share-Smoke-self-a7b52bb7` (nhánh `subagent-Builder-Share-Smoke-self-a7b52bb7`); subagent ghi `share-smoke.txt` (`?? share-smoke.txt` trong worktree) trong khi workspace gốc vẫn sạch (`git status --short` trống).
+
+## Native Antigravity 2.0 Live E2E Status (commit `5bd736a`)
+
+- **`workflows/app_triad.py`:** `OBSERVED` — Chạy trọn vòng native `run_workflow` trên Antigravity 2.0 đạt `final_status: APPROVED` trên worktree cô lập `workflow-self-5f555fa5`, commit `4c5b519f`, kiểm thử thực tế `12/12 passed`.
+- **`workflows/marketing_triad.py`:** `OBSERVED` — Chạy trọn vòng native `run_workflow` trên Antigravity 2.0 đạt `final_status: APPROVED`, trích xuất 4 claim có bằng chứng `HTTP 200` thật từ `docs.pytest.org`, và `Compliance Critic` (`TypeName="research"`) đối soát độc lập đạt `4/4 PASS`.
+
+## Chính Sách 30-Day Feature Freeze (Lớp Hook / Regex)
+
+- **Phạm vi đóng băng:** Toàn bộ lớp Stop/PreInvocation/PostToolUse hooks (`scripts/enforce_*.py`, `scripts/unified_stop_pipeline.py`, `scripts/gate_*.py`, `harness/validators/hallucination_detector.py` regex rules).
+- **Quy tắc trong 30 ngày kể từ mốc chốt Live E2E (`5bd736a`):**
+  1. **KHÔNG thêm** hook mới, không bổ sung regex chặn mới hoặc tăng độ phức tạp điều phối.
+  2. **CHỈ cho phép** vá lỗi (bugfix) đã quan sát thực tế, cắt giảm false-positive (như cụm tiếng Việt trung tính, lệnh thao tác `.brain/` / `~/.gemini/` hợp lệ), và tinh gọn/hợp nhất cơ chế đồng bộ SSOT.
+  3. Mọi đề xuất mở rộng lớp guard chỉ được xem xét sau khi kết thúc chu kỳ 30 ngày ổn định vận hành kèm số liệu thực chứng.

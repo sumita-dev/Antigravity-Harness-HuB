@@ -64,6 +64,28 @@ def test_detect_speculative_language_violations():
     assert any("dường như" in v for v in violations_vi)
 
 
+def test_detect_speculative_language_allows_neutral_vietnamese_analysis_phrases():
+    """Các cụm tiếng Việt trung tính trong phân tích/tư vấn không bị chặn nhầm."""
+    neutral_samples = [
+        "Theo góc nhìn kiến trúc, việc tách riêng cấu hình giúp giảm trùng lặp.",
+        "Theo quan điểm bảo trì dài hạn, nên giữ một nguồn sự thật duy nhất.",
+        "Theo quan sát thực tế khi chạy kiểm thử, bộ test kết thúc với mã thoát 0.",
+    ]
+    for sample in neutral_samples:
+        assert detect_speculative_language(sample) == [], f"Unexpected false positive in: {sample}"
+        res = audit_response(sample, check_paths=False)
+        assert res.verdict == "APPROVE", f"Expected APPROVE for neutral analysis: {sample}"
+
+    # Các cụm suy đoán kỹ thuật thiếu căn cứ vẫn phải bị chặn
+    speculative_samples = [
+        "Bản vá này chắc là sẽ chạy ổn.",
+        "Có lẽ lỗi nằm ở cache, dường như hàm đã hoạt động.",
+        "This patch should work and probably fixes the regression.",
+    ]
+    for sample in speculative_samples:
+        assert len(detect_speculative_language(sample)) >= 1, f"Expected speculation hit in: {sample}"
+
+
 def test_detect_sycophancy_clean():
     """Văn bản khách quan, không chứa cụm từ hùa theo người dùng."""
     text = "Kết quả điều tra thực nghiệm cho thấy module hoạt động theo đúng tài liệu API."

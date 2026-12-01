@@ -1,7 +1,9 @@
 ﻿param(
     [string]$TargetDirectory = (Join-Path $env:USERPROFILE ".gemini\config"),
     [switch]$SkipSessionRestore,
-    [switch]$SkipWatcher
+    [switch]$SkipWatcher,
+    [switch]$GlobalMinimalRules,
+    [switch]$AdoptLegacyGlobal
 )
 $ErrorActionPreference = "Stop"
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot ".."))
@@ -156,7 +158,7 @@ if ([int]$targetAttr -ne -1 -and (($targetAttr -band [IO.FileAttributes]::Direct
     throw "TargetDirectory must be a directory"
 }
 
-$directoryNames = @("plugins", "harness", "configs", "agents", "rubrics", "scripts", "workflows", ".agents", "docs", "specs", "tests")
+$directoryNames = @("plugins", "harness", "configs", "agents", "rubrics", "scripts", "workflows", "tools", ".agents", "docs", "specs", "tests")
 $fileNames = @("AGENTS.md", "GEMINI.md", "requirements.txt", ".env.example", "run_harness.py", "switch-profile.ps1", "README.md", ".gitignore")
 foreach ($name in $directoryNames) {
     $packagedSource = [IO.Path]::GetFullPath((Join-Path $repoRoot $name)).TrimEnd($separator)
@@ -177,12 +179,18 @@ foreach ($name in $fileNames) {
     $source = [IO.Path]::Combine($repoRoot, $name)
     if ([IO.File]::Exists($source)) { $sourceFiles[$name] = $source }
 }
+$globalGeminiSource = [IO.Path]::Combine($repoRoot, ("configs" + $separator + "global_gemini.md"))
+if ($GlobalMinimalRules -and [IO.File]::Exists($globalGeminiSource)) {
+    $sourceFiles["GEMINI.md"] = $globalGeminiSource
+}
 $hooksSource = [IO.Path]::Combine($repoRoot, (".agents" + $separator + "hooks.json"))
+$hooksRawHash = $null
 if ([IO.File]::Exists($hooksSource)) {
     # Prevent duplicate global hooks registration (hooks.json + .agents/hooks.json)
     $sourceFiles.Remove(".agents/hooks.json")
     $targetScriptsPosix = ([IO.Path]::GetFullPath([IO.Path]::Combine($targetDir, "scripts"))).Replace('\', '/').TrimEnd('/')
     $hooksRaw = [IO.File]::ReadAllText($hooksSource, [Text.UTF8Encoding]::new($false))
+    $hooksRawHash = Get-ContentHash $hooksSource
     $hooksRendered = [regex]::Replace(
         $hooksRaw,
         'python (?:\.\./)?scripts/([A-Za-z0-9_.\-/]+\.py)',
@@ -226,13 +234,24 @@ foreach ($relative in $sourceFiles.Keys) {
         $destHash = Get-ContentHash $destination
         $destHashes[$relative] = $destHash
         if (-not $previousFiles.ContainsKey($relative)) {
-            $legacyOwnedHooks = ($relative -eq "hooks.json" -and (
-                ($previousFiles.ContainsKey(".agent/hooks.json") -and $destHash -eq [string]$previousFiles[".agent/hooks.json"]) -or
-                ($previousFiles.ContainsKey(".agents/hooks.json") -and $destHash -eq [string]$previousFiles[".agents/hooks.json"])
-            ))
-            if (-not $legacyOwnedHooks) {
-                if ($destHash -ne $sourceHash) { throw "Unowned file conflict: $relative" }
-                $unownedIdentical = $true
+            if (-not $AdoptLegacyGlobal) {
+                $legacyOwnedHooks = ($relative -eq "hooks.json" -and (
+                    ($destHash -eq $sourceHash) -or
+                    ($previousFiles.ContainsKey(".agent/hooks.json") -and ($destHash -eq [string]$previousFiles[".agent/hooks.json"] -or ($null -ne $hooksRawHash -and $destHash -eq $hooksRawHash))) -or
+                    ($previousFiles.ContainsKey(".agents/hooks.json") -and ($destHash -eq [string]$previousFiles[".agents/hooks.json"] -or ($null -ne $hooksRawHash -and $destHash -eq $hooksRawHash)))
+                ))
+                $knownGeminiVariant = $false
+                if ($relative -eq "GEMINI.md") {
+                    $repoGeminiPath = [IO.Path]::Combine($repoRoot, "GEMINI.md")
+                    if (([IO.File]::Exists($repoGeminiPath) -and $destHash -eq (Get-ContentHash $repoGeminiPath)) -or
+                        ([IO.File]::Exists($globalGeminiSource) -and $destHash -eq (Get-ContentHash $globalGeminiSource))) {
+                        $knownGeminiVariant = $true
+                    }
+                }
+                if (-not $legacyOwnedHooks -and -not $knownGeminiVariant) {
+                    if ($destHash -ne $sourceHash) { throw "Unowned file conflict: $relative" }
+                    $unownedIdentical = $true
+                }
             }
         }
     }

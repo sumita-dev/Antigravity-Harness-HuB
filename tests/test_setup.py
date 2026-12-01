@@ -274,3 +274,104 @@ def test_install_adopts_legacy_hooks_json_matching_agent_manifest_and_rejects_fo
     assert res_foreign.returncode != 0
     assert "unowned file conflict: hooks.json" in (res_foreign.stdout + res_foreign.stderr).lower()
     assert (target_foreign / "hooks.json").read_bytes() == foreign_bytes
+
+
+def test_install_global_and_setup_ps1_share_ssot_manifest_without_conflict(tmp_path):
+    """SSOT Sync: install-global.ps1 and setup/setup.ps1 interoperate cleanly in either order."""
+    import hashlib
+
+    install_global = REPO / "install-global.ps1"
+    assert install_global.is_file()
+
+    def run_install_global(dest):
+        return subprocess.run(
+            [
+                POWERSHELL, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+                str(install_global), "-TargetDirectory", str(dest),
+                "-SkipBackup", "-SkipWatcher",
+            ],
+            capture_output=True, text=True, timeout=120,
+        )
+
+    # Order 1: install-global.ps1 (with legacy duplicate skill/hook) -> setup/setup.ps1
+    target1 = tmp_path / "ssot_order_1"
+    legacy_dup_skill = target1 / "skills" / "universal-quality-gate" / "SKILL.md"
+    legacy_dup_skill.parent.mkdir(parents=True)
+    legacy_dup_skill.write_text("# legacy duplicate", encoding="utf-8")
+
+    r1 = run_install_global(target1)
+    assert r1.returncode == 0, r1.stdout + r1.stderr
+    assert not legacy_dup_skill.exists(), "Legacy duplicate global skill must be removed"
+    assert (target1 / "hooks.json").is_file()
+    assert not (target1 / ".agents" / "hooks.json").exists()
+
+    manifest1 = json.loads((target1 / ".harness-hub-managed.json").read_text(encoding="utf-8"))
+    rendered_hooks_sha = hashlib.sha256((target1 / "hooks.json").read_bytes()).hexdigest()
+    assert manifest1["files"].get("hooks.json") == rendered_hooks_sha
+    assert "Global Minimal Rules" in (target1 / "GEMINI.md").read_text(encoding="utf-8")
+
+    r2 = install(target1, extra_args=["-SkipWatcher"])
+    assert r2.returncode == 0, r2.stdout + r2.stderr
+
+    # Order 2: setup/setup.ps1 -> install-global.ps1
+    target2 = tmp_path / "ssot_order_2"
+    r3 = install(target2, extra_args=["-SkipWatcher"])
+    assert r3.returncode == 0, r3.stdout + r3.stderr
+    r4 = run_install_global(target2)
+    assert r4.returncode == 0, r4.stdout + r4.stderr
+    assert "Global Minimal Rules" in (target2 / "GEMINI.md").read_text(encoding="utf-8")
+
+
+def test_install_global_adopts_legacy_robocopy_global_and_preserves_marketplace_plugins(tmp_path):
+    """Legacy robocopy global upgrade: no manifest, 1-line skills.json, old files + Marketplace plugin."""
+    import hashlib
+
+    install_global = REPO / "install-global.ps1"
+    dest = tmp_path / "legacy_robocopy_global"
+    (dest / ".agents").mkdir(parents=True)
+    (dest / "scripts").mkdir(parents=True)
+    (dest / "plugins" / "code").mkdir(parents=True)
+    (dest / "plugins" / "gdrive").mkdir(parents=True)
+
+    # Simulate legacy install-global.ps1 artifacts without .harness-hub-managed.json
+    (dest / ".agents" / "skills.json").write_text('{"entries": []}\n', encoding="utf-8")
+    (dest / "hooks.json").write_text('{"legacy-harness-hook":{"Stop":[]}}\n', encoding="utf-8")
+    (dest / "GEMINI.md").write_text("# Old Legacy Global GEMINI\n", encoding="utf-8")
+    (dest / "scripts" / "enforce_triad_process_hook.py").write_text("# old script\n", encoding="utf-8")
+    (dest / "plugins" / "code" / "plugin.json").write_text('{"name":"code","version":"0.0.1"}\n', encoding="utf-8")
+
+    # Third-party Marketplace plugin that must remain completely untouched
+    gdrive_bytes = b'{"name":"gdrive","marketplace":"official","keep":true}\n'
+    (dest / "plugins" / "gdrive" / "plugin.json").write_bytes(gdrive_bytes)
+
+    res_upgrade = subprocess.run(
+        [
+            POWERSHELL, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File",
+            str(install_global), "-TargetDirectory", str(dest),
+            "-SkipBackup", "-SkipWatcher",
+        ],
+        capture_output=True, text=True, timeout=120,
+    )
+    assert res_upgrade.returncode == 0, res_upgrade.stdout + res_upgrade.stderr
+
+    manifest_path = dest / ".harness-hub-managed.json"
+    assert manifest_path.is_file()
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    files_map = manifest["files"]
+
+    rendered_hooks_sha = hashlib.sha256((dest / "hooks.json").read_bytes()).hexdigest()
+    assert files_map.get("hooks.json") == rendered_hooks_sha
+    assert ".agents/skills.json" in files_map
+    assert "GEMINI.md" in files_map
+    assert "scripts/enforce_triad_process_hook.py" in files_map
+    assert "plugins/code/plugin.json" in files_map
+    assert "tools/clean-state-check.ps1" in files_map
+    assert (dest / "tools" / "clean-state-check.ps1").is_file()
+
+    # Marketplace plugin preserved untouched and not owned by Harness Hub manifest
+    assert (dest / "plugins" / "gdrive" / "plugin.json").read_bytes() == gdrive_bytes
+    assert "plugins/gdrive/plugin.json" not in files_map
+
+    # Subsequent standard setup/setup.ps1 succeeds with zero conflict
+    res_followup = install(dest, extra_args=["-SkipWatcher"])
+    assert res_followup.returncode == 0, res_followup.stdout + res_followup.stderr

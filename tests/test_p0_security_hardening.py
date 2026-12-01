@@ -841,6 +841,46 @@ def test_p0_5_live_bugs_and_triad_logic_fixes(tmp_path: Path) -> None:
     assert _is_shell_file_mutation("Set-Content -Path .brain/note.md -Value 'ok'") is False
     assert _is_shell_file_mutation("pytest -q 2>&1") is False
 
+    # Valid exempt PowerShell variable targets (.brain/ / scratch/ / ~/.gemini/{config,backups})
+    assert _is_shell_file_mutation('$sb = "d:\\repo\\.brain\\tmp.md"; Set-Content $sb "ok"') is False
+    assert _is_shell_file_mutation('$sb = "d:\\repo\\.brain\\tmp.md"; Remove-Item $sb') is False
+    assert _is_shell_file_mutation(
+        'Move-Item "C:\\Users\\Trong\\.gemini\\config\\hooks.json" "C:\\Users\\Trong\\.gemini\\backups\\hooks.json"'
+    ) is False
+    assert _is_shell_file_mutation(
+        '$cfg = "C:\\Users\\Trong\\.gemini\\config\\GEMINI.md"; Copy-Item $cfg "C:\\Users\\Trong\\.gemini\\backups\\GEMINI.md"'
+    ) is False
+    assert _is_shell_file_mutation('$val = "ok"; Set-Content -Path ".brain/out.md" -Value $val') is False
+    assert _is_shell_file_mutation('$val = "ok"; Set-Content -Path ".brain/out.md" -Value "$val"') is False
+    assert _is_shell_file_mutation(
+        'Move-Item "$HOME\\.gemini\\config\\hooks.json" "$HOME\\.gemini\\backups\\hooks.json"'
+    ) is False
+    assert _is_shell_file_mutation(
+        'Copy-Item "$env:USERPROFILE\\.gemini\\config\\GEMINI.md" "$env:USERPROFILE\\.gemini\\backups\\GEMINI.md"'
+    ) is False
+    assert _is_shell_file_mutation(
+        'Copy-Item "~/.gemini/config/hooks.json" "~/.gemini/backups/hooks.json"'
+    ) is False
+
+    # Bypass attempts via PowerShell variables, path traversal, or dynamic rebinding MUST remain blocked
+    assert _is_shell_file_mutation('$sb = "scripts/foo.py"; Set-Content $sb "evil"') is True
+    assert _is_shell_file_mutation('$sb = ".brain/a.txt"; $sb = "scripts/foo.py"; Set-Content $sb "evil"') is True
+    assert _is_shell_file_mutation(
+        'Move-Item "C:\\Users\\Trong\\.gemini\\config\\hooks.json" "scripts/foo.py"'
+    ) is True
+    assert _is_shell_file_mutation('Set-Content $unknownVar "evil"') is True
+    # 2A: Path traversal
+    assert _is_shell_file_mutation('Set-Content -Path ".brain/../scripts/foo.py" -Value "evil"') is True
+    assert _is_shell_file_mutation(
+        'Copy-Item "C:\\Users\\Trong\\.gemini\\config\\..\\..\\repo\\a.py" "C:\\Users\\Trong\\.gemini\\backups\\a.py"'
+    ) is True
+    assert _is_shell_file_mutation('$sb = ".brain/../scripts/foo.py"; Set-Content $sb "evil"') is True
+    # 2B: Variable rebinding (+=, Join-Path, unquoted, subexpression)
+    assert _is_shell_file_mutation('$sb = ".brain/a.txt"; $sb += "/../scripts/foo.py"; Set-Content $sb "evil"') is True
+    assert _is_shell_file_mutation('$sb = ".brain/a.txt"; $sb = Join-Path "scripts" "foo.py"; Set-Content $sb "evil"') is True
+    assert _is_shell_file_mutation('$sb = ".brain/a.txt"; $sb = scripts/foo.py; Set-Content $sb "evil"') is True
+    assert _is_shell_file_mutation('$sb = "$(echo scripts/foo.py)"; Set-Content $sb "evil"') is True
+
     # Model Tiering & Sandbox: empty/pro QA Model and empty Critic TypeName blocked
     tp_bad_tier = _write_jsonl(
         tmp_path / "t_bad_tier.jsonl",

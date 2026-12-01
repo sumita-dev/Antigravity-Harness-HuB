@@ -58,7 +58,9 @@ def test_native_readiness_does_not_claim_unobserved_execution():
     doc = read("docs/native-readiness.md")
     for state in ("OBSERVED", "DECLARED", "UNAVAILABLE", "NOT_VERIFIED"):
         assert state in doc
-    assert "Antigravity E2E: NOT_VERIFIED" in doc
+    assert "Antigravity E2E: **OBSERVED**" in doc
+    for evidence in ("5bd736a", "final_status: APPROVED", "workflows/app_triad.py", "workflows/marketing_triad.py"):
+        assert evidence in doc
 
 
 def test_entire_brain_runtime_is_ignored_and_policy_files_match():
