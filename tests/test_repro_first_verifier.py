@@ -118,7 +118,7 @@ def test_repro_file_fails_when_expecting_green_invalid_failure(tmp_path: Path):
 
 
 def test_run_test_false_checks_presence_only(tmp_path: Path):
-    """Kịch bản: run_test=False chỉ kiểm tra file có mặt."""
+    """Kịch bản: run_test=False chỉ kiểm tra file có mặt -> UNVERIFIED, is_valid=False."""
     test_file = tmp_path / "test_issue_105.py"
     test_file.write_text("# dummy test", encoding="utf-8")
 
@@ -129,8 +129,8 @@ def test_run_test_false_checks_presence_only(tmp_path: Path):
         expected_status="RED",
     )
 
-    assert result.is_valid is True
-    assert result.status == "RED_CONFIRMED"
+    assert result.is_valid is False
+    assert result.status == "UNVERIFIED"
     assert result.exit_code is None
     assert "run_test=False" in result.message
 

@@ -47,8 +47,8 @@ Một quyết định được coi là **phi tầm thường (non-trivial)** khi
 
 1. **Triệu Tập SubAgent Code Critic Độc Lập:**
    - Quản đốc ủy quyền phản biện cho `SubAgent Code Critic` bằng `invoke_subagent`.
-   - **Ép phân tầng Model tường minh:** Bắt buộc dùng `Model: "flash"` cho Critic, cấm dùng `inherit` để tối ưu chi phí và tăng tính khách quan của kiến trúc mô hình khác biệt.
-   - **Cô lập không gian làm việc:** Sử dụng `Workspace: 'branch'` hoặc `Workspace: 'share'` để tránh xung đột tài nguyên.
+   - **Phân tầng Model & Sandbox chuẩn Triad (`GEMINI.md` Điều 1.9):** Bắt buộc dùng `TypeName: "research"` (sandbox chỉ đọc, tuyệt đối cấm `TypeName: "self"`) và `Model: "inherit"` cho Critic để giữ năng lực phản biện sâu ngang tầm Maker trong ngữ cảnh cô lập hoàn toàn.
+   - **Cô lập không gian làm việc:** Critic chạy read-only với `Workspace: "inherit"` (trả findings & verdict trực tiếp qua `[Message]`, không ghi đĩa); Maker/Builder dùng `Workspace: "branch"` hoặc `Workspace: "share"` để tránh xung đột tài nguyên.
 2. **Quy Tắc Cách Ly Ngữ Cảnh Tuyệt Đối (Zero Prior Bias Invariant):**
    - Khi chuyển giao cho Critic, Quản đốc **CHỈ TRUYỀN** `ARTIFACT` (mã nguồn/thiết kế) và `CONTRACT` (ràng buộc kỹ thuật).
    - **CẤM TUYỆT ĐỐI** truyền các lập luận, lý do biện hộ hoặc khẳng định chủ quan của tác giả ban đầu (`CLAIM`). Việc truyền lập luận của tác giả sẽ làm tha hóa tính khách quan của Critic.
@@ -128,7 +128,7 @@ Maker và Quản đốc đối soát các điểm chỉ trích của Critic:
 - Truyền cả lập luận của Maker vào prompt của Critic (gây thiên kiến đồng tình).
 - Critic trả về văn bản khen ngợi xã giao thay vì vạch ra các rủi ro kỹ thuật.
 - Bỏ qua các cảnh báo về race condition hoặc rò rỉ bộ nhớ với lý do "chắc là không sao đâu" (`probably`, `should work`).
-- Vòng lặp phản biện chạy quá 3 lần mà không có tiến triển.
+- Vòng lặp phản biện vượt ngưỡng cầu dao Triad (`critic_rounds > 2` hoặc `total_cycles > 3`) mà không có tiến triển.
 
 ---
 
@@ -136,7 +136,7 @@ Maker và Quản đốc đối soát các điểm chỉ trích của Critic:
 
 - [ ] Đã tách biệt rõ ràng giữa Artifact, Contract và Claim.
 - [ ] Đã invoke Critic trong ngữ cảnh cô lập với prompt đối kháng không thiên vị.
-- [ ] Sử dụng đúng `Model: "flash"` cho Critic để tạo góc nhìn độc lập.
+- [ ] Sử dụng đúng `TypeName: "research"` (read-only) và `Model: "inherit"` cho Critic (đồng bộ `GEMINI.md` Điều 1.9).
 - [ ] Không có lập luận chủ quan của tác giả bị lọt vào prompt của Critic.
 - [ ] Mọi lỗ hổng chỉ ra đều được sửa đổi trực tiếp trên mã nguồn vật lý.
-- [ ] Tuân thủ nghiêm ngặt cầu dao ngắt mạch $\le 2$ vòng phản biện.
+- [ ] Tuân thủ nghiêm ngặt cầu dao ngắt mạch Triad (`critic_rounds <= 2`, `total_cycles <= 3`).

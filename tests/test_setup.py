@@ -56,6 +56,8 @@ def test_portable_install_twice_preserves_config_and_runs_cli(tmp_path):
                  "workflows/marketing_triad.py", "tests/test_harness_core.py"):
         assert (target / path).is_file(), path
     assert "GEMINI.md" in (target / "AGENTS.md").read_text(encoding="utf-8")
+    assert (target / "hooks.json").is_file()
+    assert not (target / ".agents" / "hooks.json").exists()
     assert not any((path / path.name).is_dir() for path in (target / "plugins").glob("*/skills/*"))
     env = dict(os.environ, HARNESS_BRAIN_DIR=str(tmp_path / "brain"), PYTHONDONTWRITEBYTECODE="1")
     cli = subprocess.run([sys.executable, str(target / "run_harness.py"), "--help"],
@@ -258,6 +260,9 @@ def test_install_adopts_legacy_hooks_json_matching_agent_manifest_and_rejects_fo
     parsed_hooks = json.loads(hooks_text)
     assert "auto-code-harvester" in parsed_hooks
     assert not (target / ".agent").exists()
+    # P0-6: Global install must NOT duplicate .agents/hooks.json alongside top-level hooks.json
+    assert not (target / ".agents" / "hooks.json").exists()
+    assert ".agents/hooks.json" not in updated_manifest["files"]
 
     # 2. Genuinely foreign/unowned hooks.json with mismatching hash still fails closed
     target_foreign = tmp_path / "portable_foreign_hooks"

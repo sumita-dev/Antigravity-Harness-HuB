@@ -22,7 +22,7 @@ class ReproVerificationResult:
     """Kết quả thẩm định quy chuẩn Reproduce-First."""
 
     is_valid: bool
-    status: str  # 'RED_CONFIRMED', 'GREEN_CONFIRMED', 'MISSING_REPRO', 'INVALID_FAILURE'
+    status: str  # 'RED_CONFIRMED', 'GREEN_CONFIRMED', 'UNVERIFIED', 'TEST_ERROR', 'MISSING_REPRO', 'INVALID_FAILURE'
     exit_code: Optional[int]
     stdout: str = ""
     stderr: str = ""
@@ -113,16 +113,18 @@ def verify_repro_first(
     expected_upper = expected_status.upper().strip()
 
     if not run_test:
-        # Nếu không chạy thực tế, xác nhận file tồn tại
-        is_red = expected_upper == "RED"
+        # Không chạy thực tế -> chỉ ghi nhận file tồn tại ở trạng thái UNVERIFIED (chưa xác nhận RED/GREEN)
         return ReproVerificationResult(
-            is_valid=True,
-            status="RED_CONFIRMED" if is_red else "GREEN_CONFIRMED",
+            is_valid=False,
+            status="UNVERIFIED",
             exit_code=None,
             stdout="",
             stderr="",
             test_path=str(found_file),
-            message=f"Reproduction test file located at '{found_file}' (run_test=False).",
+            message=(
+                f"Reproduction test file located at '{found_file}' (run_test=False); "
+                "real test execution is required to confirm RED/GREEN status."
+            ),
         )
 
     # Chạy test qua subprocess với STDIN DevNull Guard và UTF-8
@@ -166,8 +168,9 @@ def verify_repro_first(
         )
 
     if expected_upper == "RED":
-        # Kỳ vọng RED: exit_code != 0 (test fail chứng minh bug tồn tại)
-        if exit_code != 0:
+        # Kỳ vọng RED: phân biệt pytest test failure thật (exit_code == 1)
+        # với lỗi syntax/import/collection/usage/no-tests của pytest (exit_code in 2..5)
+        if exit_code == 1:
             return ReproVerificationResult(
                 is_valid=True,
                 status="RED_CONFIRMED",
@@ -177,7 +180,20 @@ def verify_repro_first(
                 test_path=str(found_file),
                 message="Reproduction test failed as expected (RED confirmed; bug verified).",
             )
-        else:
+        if exit_code in (2, 3, 4, 5):
+            return ReproVerificationResult(
+                is_valid=False,
+                status="TEST_ERROR",
+                exit_code=exit_code,
+                stdout=stdout_txt,
+                stderr=stderr_txt,
+                test_path=str(found_file),
+                message=(
+                    f"Pytest exited with code {exit_code} (syntax/import/collection/usage/no-tests error), "
+                    "not a valid bug reproduction failure."
+                ),
+            )
+        if exit_code == 0:
             return ReproVerificationResult(
                 is_valid=False,
                 status="INVALID_FAILURE",
@@ -187,6 +203,15 @@ def verify_repro_first(
                 test_path=str(found_file),
                 message="Reproduction test passed unexpectedly; bug was not reproduced on current code.",
             )
+        return ReproVerificationResult(
+            is_valid=False,
+            status="TEST_ERROR",
+            exit_code=exit_code,
+            stdout=stdout_txt,
+            stderr=stderr_txt,
+            test_path=str(found_file),
+            message=f"Unexpected pytest exit code {exit_code} while verifying RED reproduction.",
+        )
     else:  # expected_upper == "GREEN"
         # Kỳ vọng GREEN: exit_code == 0 (test pass chứng minh bug đã được vá)
         if exit_code == 0:

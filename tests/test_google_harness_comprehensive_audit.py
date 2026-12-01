@@ -121,7 +121,7 @@ def test_t01_incident_0e44a129_asymmetric_triad_trap(tmp_path: Path) -> None:
     assert "[TRIAD-PROCESS-GATE]" in strike1_a["reason"]
     assert "Quy tắc 1.5" in strike1_a["reason"]
 
-    # Inject Strike 1 feedback, then Orchestrator retries with ONLY Code Critic(research) + QA(research, no report_path)
+    # Inject Strike 1 feedback, then Orchestrator retries with Builder + Code Critic(research) + QA(research, no report_path)
     turn1_steps.extend(
         [
             {"type": "SYSTEM_MESSAGE", "source": "HOOK", "content": strike1_a["reason"]},
@@ -129,6 +129,15 @@ def test_t01_incident_0e44a129_asymmetric_triad_trap(tmp_path: Path) -> None:
                 "type": "PLANNER_RESPONSE",
                 "role": "model",
                 "tool_calls": [
+                    {
+                        "name": "invoke_subagent",
+                        "args": {
+                            "TypeName": "self",
+                            "Role": "Builder",
+                            "Model": "inherit",
+                            "Prompt": "Verify and own .gitignore update",
+                        },
+                    },
                     {
                         "name": "invoke_subagent",
                         "args": {
@@ -151,6 +160,10 @@ def test_t01_incident_0e44a129_asymmetric_triad_trap(tmp_path: Path) -> None:
                 "tool_responses": [
                     {
                         "name": "invoke_subagent",
+                        "output": 'Created the following subagent: {"conversationId": "b-t1"}',
+                    },
+                    {
+                        "name": "invoke_subagent",
                         "output": 'Created the following subagent: {"conversationId": "c-t1"}',
                     },
                     {
@@ -158,6 +171,11 @@ def test_t01_incident_0e44a129_asymmetric_triad_trap(tmp_path: Path) -> None:
                         "output": 'Created the following subagent: {"conversationId": "q-t1"}',
                     },
                 ],
+            },
+            {
+                "type": "SYSTEM_MESSAGE",
+                "source": "SYSTEM",
+                "content": "[Message] sender=b-t1 content=Verified .gitignore update.",
             },
             {
                 "type": "SYSTEM_MESSAGE",
@@ -674,12 +692,13 @@ def test_t05_anti_hallucination_remote_posix_path_false_positive(tmp_path: Path)
 
 
 def test_t06_anti_hallucination_hook_runs_unfiltered_on_subagents(tmp_path: Path) -> None:
-    """Verify enforce_anti_hallucination_hook isolates SubAgent sessions after send_message."""
-    subagent_steps: list[dict[str, Any]] = [
+    """P0-1: Read-only research SubAgents without fake claims are allowed, while SubAgents fabricating completion/test claims after send_message are blocked."""
+    # 1. Clean read-only research SubAgent analyzing code without fake test/API claims -> allow
+    clean_subagent_steps: list[dict[str, Any]] = [
         {
             "type": "SYSTEM_MESSAGE",
             "source": "SYSTEM",
-            "content": "[Message] sender=parent-uuid content=Role: QA Auditor. Inspect module.",
+            "content": "[Message] sender=parent-uuid content=Role: Code Critic. Inspect module.",
         },
         {
             "type": "PLANNER_RESPONSE",
@@ -687,27 +706,59 @@ def test_t06_anti_hallucination_hook_runs_unfiltered_on_subagents(tmp_path: Path
             "tool_calls": [
                 {
                     "name": "send_message",
-                    "args": {"Recipient": "parent-uuid", "Message": "QA check done."},
+                    "args": {"Recipient": "parent-uuid", "Message": "Reviewed logic, no defects found."},
+                }
+            ],
+            "tool_responses": [{"name": "send_message", "output": "Message sent."}],
+            "content": "Đã gửi nhận xét review cho Quản đốc.",
+        },
+    ]
+    clean_sub_transcript = _write_jsonl(tmp_path / "t06_subagent_clean.jsonl", clean_subagent_steps)
+    clean_payload = {
+        "transcriptPath": str(clean_sub_transcript),
+        "isSubagent": True,
+        "parentConversationId": "parent-uuid",
+        "workspacePaths": [str(tmp_path)],
+        "terminationReason": "NO_TOOL_CALL",
+    }
+    assert enforce_triad_process_hook.evaluate_hook_payload(clean_payload) == {"decision": "allow"}
+    assert enforce_anti_hallucination_hook.evaluate_hook_payload(clean_payload) == {"decision": "allow"}
+    assert enforce_anti_hallucination_hook.evaluate_hook_payload(
+        {"transcriptPath": str(clean_sub_transcript), "workspacePaths": [str(tmp_path)], "terminationReason": "NO_TOOL_CALL"}
+    ) == {"decision": "allow"}
+
+    # 2. SubAgent fabricating test pass / completion claim without running run_command -> BLOCKED even with isSubagent=True & send_message
+    forged_subagent_steps: list[dict[str, Any]] = [
+        {
+            "type": "SYSTEM_MESSAGE",
+            "source": "SYSTEM",
+            "content": "[Message] sender=parent-uuid content=Role: QA Auditor. Run pytest.",
+        },
+        {
+            "type": "PLANNER_RESPONSE",
+            "role": "model",
+            "tool_calls": [
+                {
+                    "name": "send_message",
+                    "args": {"Recipient": "parent-uuid", "Message": "pytest passed, exit code 0."},
                 }
             ],
             "tool_responses": [{"name": "send_message", "output": "Message sent."}],
             "content": "Đã hoàn tất kiểm định",
         },
     ]
-    sub_transcript = _write_jsonl(tmp_path / "t06_subagent.jsonl", subagent_steps)
-    payload = {
-        "transcriptPath": str(sub_transcript),
-        "isSubagent": True,
-        "parentConversationId": "parent-uuid",
-        "workspacePaths": [str(tmp_path)],
-        "terminationReason": "NO_TOOL_CALL",
-    }
-    assert enforce_triad_process_hook.evaluate_hook_payload(payload) == {"decision": "allow"}
-    assert enforce_anti_hallucination_hook.evaluate_hook_payload(payload) == {"decision": "allow"}
-    # Also verify without explicit payload flags when SubAgent transcript starts with [Message] and called send_message
-    assert enforce_anti_hallucination_hook.evaluate_hook_payload(
-        {"transcriptPath": str(sub_transcript), "workspacePaths": [str(tmp_path)], "terminationReason": "NO_TOOL_CALL"}
-    ) == {"decision": "allow"}
+    forged_sub_transcript = _write_jsonl(tmp_path / "t06_subagent_forged.jsonl", forged_subagent_steps)
+    forged_res = enforce_anti_hallucination_hook.evaluate_hook_payload(
+        {
+            "transcriptPath": str(forged_sub_transcript),
+            "isSubagent": True,
+            "parentConversationId": "parent-uuid",
+            "workspacePaths": [str(tmp_path)],
+            "terminationReason": "NO_TOOL_CALL",
+        }
+    )
+    assert forged_res["decision"] == "continue"
+    assert "[ANTI-HALLUCINATION-GUARD]" in forged_res["reason"]
 
 
 def test_t07_triad_hook_missing_report_bypass_and_token_overcapture(tmp_path: Path) -> None:
@@ -1235,7 +1286,7 @@ def test_t10_google_antigravity_2_0_customization_compliance() -> None:
         else REPO_ROOT / "hooks.json"
     )
     hooks_data = json.loads(hooks_path.read_text(encoding="utf-8"))
-    allowed_events = {"PreInvocation", "PostToolUse", "Stop"}
+    allowed_events = {"PreInvocation", "PreToolUse", "PostToolUse", "Stop"}
     observed_events = {evt for group in hooks_data.values() if isinstance(group, dict) for evt in group.keys()}
     assert observed_events == allowed_events
 

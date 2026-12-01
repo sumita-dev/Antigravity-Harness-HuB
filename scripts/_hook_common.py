@@ -34,6 +34,7 @@ ALL_HOOK_MARKERS = (
     "[UNIVERSAL HARD GATE BLOCKED",
     "[AUTONOMOUS SKILL & TRIAD ROUTER]",
     "[ESCALATED_HARD_STOP]",
+    "[UNIFIED-STOP-PIPELINE-ERROR]",
 )
 
 _SYSTEM_MESSAGE_PREAMBLE = (
@@ -67,6 +68,150 @@ _HOOK_INJECTION_PREFIX_RE = re.compile(
     r"^The\s+following\s+system\s+message\s+was\s+injected\s+by\s+a\s+\S+\s+hook\s*:",
     re.IGNORECASE,
 )
+
+SUBAGENT_HEADER_MARKERS = (
+    "# FIXED PREFIX:",
+    "SYSTEM INVARIANTS & ROLE SPECIFICATION",
+    "You are the **",
+    "<subagent_reminder>",
+    "Role: App Builder (Maker).",
+    "Role: Content Creator (Maker).",
+)
+
+ANCHORED_USER_SUBAGENT_PREFIXES = (
+    "# FIXED PREFIX:",
+    "<subagent_reminder>",
+    "SYSTEM INVARIANTS & ROLE SPECIFICATION",
+    "Role: App Builder (Maker)",
+    "Role: Content Creator (Maker)",
+    "Role: Code Critic",
+    "Role: QA Auditor",
+    "Role: Compliance Critic",
+    "Role: Web Researcher",
+)
+
+USER_REQUEST_BLOCK_RE = re.compile(
+    r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>",
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def _clean_hook_arg_val(val: Any) -> str:
+    """Unwrap plain strings and double-encoded JSON string arguments safely."""
+    if val is None:
+        return ""
+    if isinstance(val, (int, float, bool)):
+        return str(val)
+    if not isinstance(val, str):
+        try:
+            return json.dumps(val, ensure_ascii=False)
+        except Exception:
+            return str(val)
+    s = val.strip()
+    for _ in range(2):
+        if len(s) >= 2 and s[0] == '"' and s[-1] == '"':
+            try:
+                decoded = json.loads(s)
+                if isinstance(decoded, str):
+                    s = decoded.strip()
+                    continue
+            except Exception:
+                pass
+        break
+    return s
+
+
+def _norm_hook_tool_name(raw_name: Any) -> str:
+    name = _clean_hook_arg_val(raw_name)
+    if ":" in name:
+        name = name.rsplit(":", 1)[-1]
+    return name.strip()
+
+
+def _is_planner_step_common(step: dict[str, Any]) -> bool:
+    step_type = str(step.get("type") or "")
+    role = str(step.get("role") or "")
+    return step_type == "PLANNER_RESPONSE" or role in ("assistant", "model")
+
+
+def is_subagent_session(
+    steps: list[dict[str, Any]],
+    payload: dict[str, Any] | None = None,
+) -> bool:
+    """Detect whether the current session belongs to an invoked SubAgent or `run_workflow` worker rather than Root Orchestrator."""
+    if isinstance(payload, dict):
+        if (
+            payload.get("isSubagent")
+            or payload.get("is_subagent")
+            or payload.get("isWorkflowAgent")
+            or payload.get("is_workflow_agent")
+        ):
+            return True
+        parent_id = _clean_hook_arg_val(
+            payload.get("parentConversationId") or payload.get("parent_conversation_id")
+        )
+        if parent_id:
+            return True
+        workflow_id = _clean_hook_arg_val(
+            payload.get("workflowId") or payload.get("workflow_id")
+        )
+        if workflow_id:
+            return True
+
+    if not steps:
+        return False
+
+    for step in steps:
+        if not isinstance(step, dict):
+            continue
+        raw_calls = step.get("tool_calls")
+        if isinstance(raw_calls, list):
+            for tc in raw_calls:
+                if not isinstance(tc, dict):
+                    continue
+                fn_obj = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+                tc_name = _norm_hook_tool_name(
+                    tc.get("name") or tc.get("tool") or fn_obj.get("name") or ""
+                )
+                if tc_name == "finish":
+                    return True
+        step_tool = _norm_hook_tool_name(
+            step.get("tool") or step.get("name") or step.get("tool_name") or ""
+        )
+        if step_tool == "finish":
+            return True
+
+    first_step = steps[0]
+    first_type = str(first_step.get("type") or "")
+    first_source = str(first_step.get("source") or "")
+    first_content = str(first_step.get("content") or "")
+    if (first_type == "SYSTEM_MESSAGE" or first_source == "SYSTEM") and (
+        "[Message]" in first_content and "sender=" in first_content
+    ):
+        return True
+
+    checked_user = False
+    for step in steps:
+        if not isinstance(step, dict):
+            continue
+        if _is_planner_step_common(step):
+            break
+        s_type = str(step.get("type") or "")
+        s_source = str(step.get("source") or "")
+        s_content = str(step.get("content") or "")
+        if s_type == "SYSTEM_MESSAGE" or s_source == "SYSTEM":
+            if any(m in s_content for m in SUBAGENT_HEADER_MARKERS):
+                return True
+        elif s_type == "USER_INPUT" or s_source == "USER_EXPLICIT":
+            if not checked_user:
+                checked_user = True
+                m_req = USER_REQUEST_BLOCK_RE.search(s_content)
+                inner_user = m_req.group(1) if m_req else s_content
+                trimmed_user = inner_user.lstrip()
+                if any(trimmed_user.startswith(pref) for pref in ANCHORED_USER_SUBAGENT_PREFIXES):
+                    return True
+
+    return False
 
 
 def _strip_system_message_envelope(text: str) -> str:

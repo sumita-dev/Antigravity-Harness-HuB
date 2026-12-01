@@ -179,6 +179,8 @@ foreach ($name in $fileNames) {
 }
 $hooksSource = [IO.Path]::Combine($repoRoot, (".agents" + $separator + "hooks.json"))
 if ([IO.File]::Exists($hooksSource)) {
+    # Prevent duplicate global hooks registration (hooks.json + .agents/hooks.json)
+    $sourceFiles.Remove(".agents/hooks.json")
     $targetScriptsPosix = ([IO.Path]::GetFullPath([IO.Path]::Combine($targetDir, "scripts"))).Replace('\', '/').TrimEnd('/')
     $hooksRaw = [IO.File]::ReadAllText($hooksSource, [Text.UTF8Encoding]::new($false))
     $hooksRendered = [regex]::Replace(

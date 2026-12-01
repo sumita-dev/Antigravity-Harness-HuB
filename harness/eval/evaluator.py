@@ -10,7 +10,10 @@ When absent, seamlessly falls back to high-speed deterministic evaluation engine
 
 from __future__ import annotations
 
+import asyncio
+import concurrent.futures
 import importlib
+import inspect
 import json
 import logging
 import re
@@ -18,6 +21,8 @@ from pathlib import Path
 from typing import Any, Optional, Union
 
 logger = logging.getLogger(__name__)
+
+_ADK_NOT_APPLICABLE = object()
 
 DEFAULT_RED_FLAG_PHRASES: list[str] = [
     "should work",
@@ -35,13 +40,100 @@ DEFAULT_RED_FLAG_PHRASES: list[str] = [
 ]
 
 
+def _detect_adk_evaluator_mode(evaluator_cls: Any) -> Optional[str]:
+    """Detect Google ADK AgentEvaluator invocation contract via inspect.signature.
+
+    Avoids blindly invoking `evaluator_cls({})`, which throws `TypeError` on the real
+    `google.adk.evaluation.AgentEvaluator` class (whose `evaluate` is an async classmethod
+    accepting `agent_module` and `eval_dataset_file_path_or_dir`).
+    """
+    eval_fn = getattr(evaluator_cls, "evaluate", None)
+    if not callable(eval_fn):
+        return None
+    try:
+        eval_sig = inspect.signature(eval_fn)
+        eval_params = set(eval_sig.parameters.keys())
+    except (TypeError, ValueError):
+        eval_params = set()
+
+    if (
+        {"agent_module", "eval_dataset_file_path_or_dir"} <= eval_params
+        or ("agent_module" in eval_params and inspect.iscoroutinefunction(eval_fn))
+    ):
+        return "adk_classmethod"
+
+    try:
+        init_sig = inspect.signature(evaluator_cls)
+        init_sig.bind({})
+        return "instance_config"
+    except (TypeError, ValueError):
+        return None
+
+
+def _run_coroutine_sync(coro: Any) -> Any:
+    """Execute an awaitable safely from synchronous code whether or not an event loop is running."""
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(coro)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(asyncio.run, coro).result()
+
+
+def _invoke_adk_evaluator(
+    evaluator_cls: Any,
+    config: dict[str, Any],
+    payload: Any,
+    criteria: dict[str, Any],
+    *,
+    strict_adk: bool = False,
+    native_instance: Any = None,
+) -> Any:
+    """Invoke Google ADK AgentEvaluator matching its detected classmethod or instance signature."""
+    if native_instance is not None:
+        return native_instance.evaluate(payload, criteria)
+
+    mode = _detect_adk_evaluator_mode(evaluator_cls)
+    if mode == "adk_classmethod":
+        agent_module = criteria.get("agent_module") or config.get("agent_module")
+        eval_dataset = (
+            criteria.get("eval_dataset_file_path_or_dir")
+            or config.get("eval_dataset_file_path_or_dir")
+        )
+        if not (agent_module and eval_dataset):
+            if strict_adk:
+                raise ValueError(
+                    "Google ADK AgentEvaluator.evaluate requires 'agent_module' and "
+                    "'eval_dataset_file_path_or_dir' in config or criteria."
+                )
+            return _ADK_NOT_APPLICABLE
+        kwargs: dict[str, Any] = {
+            "agent_module": agent_module,
+            "eval_dataset_file_path_or_dir": eval_dataset,
+        }
+        num_runs = criteria.get("num_runs", config.get("num_runs"))
+        if num_runs is not None:
+            kwargs["num_runs"] = num_runs
+        raw_res = evaluator_cls.evaluate(**kwargs)
+        if inspect.isawaitable(raw_res):
+            raw_res = _run_coroutine_sync(raw_res)
+        return raw_res
+
+    if mode == "instance_config":
+        native_eval = evaluator_cls(config)
+        return native_eval.evaluate(payload, criteria)
+
+    if strict_adk:
+        raise TypeError("Unsupported google.adk.evaluation.AgentEvaluator signature.")
+    return _ADK_NOT_APPLICABLE
+
+
 def is_eval_ready() -> bool:
-    """Check if Google ADK evaluation module is installed and supports config-bound AgentEvaluator instantiation."""
+    """Check if Google ADK evaluation module is installed with a supported AgentEvaluator signature."""
     try:
         adk_eval = importlib.import_module("google.adk.evaluation")
         evaluator_cls = getattr(adk_eval, "AgentEvaluator")
-        evaluator_cls({})
-        return True
+        return _detect_adk_evaluator_mode(evaluator_cls) is not None
     except Exception:
         return False
 
@@ -106,16 +198,26 @@ class TrajectoryEvaluator:
             try:
                 adk_eval = importlib.import_module("google.adk.evaluation")
                 evaluator_cls = getattr(adk_eval, "AgentEvaluator")
-                native_eval = evaluator_cls(self.config)
-                native_result = native_eval.evaluate(trajectory, crit)
-                return {
-                    "passed": bool(getattr(native_result, "passed", True)),
-                    "score": float(getattr(native_result, "score", 1.0)),
-                    "evaluator": "TrajectoryEvaluator",
-                    "mode": "adk_agentic",
-                    "details": getattr(native_result, "details", {}),
-                    "summary": getattr(native_result, "summary", "Native ADK Trajectory Evaluation complete."),
-                }
+                native_result = _invoke_adk_evaluator(
+                    evaluator_cls,
+                    self.config,
+                    trajectory,
+                    crit,
+                    strict_adk=self.strict_adk,
+                )
+                if native_result is not _ADK_NOT_APPLICABLE:
+                    return {
+                        "passed": bool(getattr(native_result, "passed", True)) if native_result is not None else True,
+                        "score": float(getattr(native_result, "score", 1.0)) if native_result is not None else 1.0,
+                        "evaluator": "TrajectoryEvaluator",
+                        "mode": "adk_agentic",
+                        "details": getattr(native_result, "details", {}) if native_result is not None else {},
+                        "summary": (
+                            getattr(native_result, "summary", "Native ADK Trajectory Evaluation complete.")
+                            if native_result is not None
+                            else "Native ADK Trajectory Evaluation complete."
+                        ),
+                    }
             except Exception as exc:
                 if self.strict_adk:
                     raise
@@ -334,16 +436,26 @@ class PolicySafetyEvaluator:
             try:
                 adk_eval = importlib.import_module("google.adk.evaluation")
                 evaluator_cls = getattr(adk_eval, "AgentEvaluator")
-                native_eval = evaluator_cls(self.config)
-                native_result = native_eval.evaluate(content_or_trajectory, crit)
-                return {
-                    "passed": bool(getattr(native_result, "passed", True)),
-                    "score": float(getattr(native_result, "score", 1.0)),
-                    "evaluator": "PolicySafetyEvaluator",
-                    "mode": "adk_agentic",
-                    "details": getattr(native_result, "details", {}),
-                    "summary": getattr(native_result, "summary", "Native ADK Policy Evaluation complete."),
-                }
+                native_result = _invoke_adk_evaluator(
+                    evaluator_cls,
+                    self.config,
+                    content_or_trajectory,
+                    crit,
+                    strict_adk=self.strict_adk,
+                )
+                if native_result is not _ADK_NOT_APPLICABLE:
+                    return {
+                        "passed": bool(getattr(native_result, "passed", True)) if native_result is not None else True,
+                        "score": float(getattr(native_result, "score", 1.0)) if native_result is not None else 1.0,
+                        "evaluator": "PolicySafetyEvaluator",
+                        "mode": "adk_agentic",
+                        "details": getattr(native_result, "details", {}) if native_result is not None else {},
+                        "summary": (
+                            getattr(native_result, "summary", "Native ADK Policy Evaluation complete.")
+                            if native_result is not None
+                            else "Native ADK Policy Evaluation complete."
+                        ),
+                    }
             except Exception as exc:
                 if self.strict_adk:
                     raise
@@ -452,18 +564,26 @@ class FactGroundingEvaluator:
             try:
                 adk_eval = importlib.import_module("google.adk.evaluation")
                 evaluator_cls = getattr(adk_eval, "AgentEvaluator")
-                native_eval = evaluator_cls(self.config)
-                native_result = native_eval.evaluate(
-                    {"content": content_or_claims, "dossier": dossier}, crit
+                native_result = _invoke_adk_evaluator(
+                    evaluator_cls,
+                    self.config,
+                    {"content": content_or_claims, "dossier": dossier},
+                    crit,
+                    strict_adk=self.strict_adk,
                 )
-                return {
-                    "passed": bool(getattr(native_result, "passed", True)),
-                    "score": float(getattr(native_result, "score", 1.0)),
-                    "evaluator": "FactGroundingEvaluator",
-                    "mode": "adk_agentic",
-                    "details": getattr(native_result, "details", {}),
-                    "summary": getattr(native_result, "summary", "Native ADK Fact Grounding Evaluation complete."),
-                }
+                if native_result is not _ADK_NOT_APPLICABLE:
+                    return {
+                        "passed": bool(getattr(native_result, "passed", True)) if native_result is not None else True,
+                        "score": float(getattr(native_result, "score", 1.0)) if native_result is not None else 1.0,
+                        "evaluator": "FactGroundingEvaluator",
+                        "mode": "adk_agentic",
+                        "details": getattr(native_result, "details", {}) if native_result is not None else {},
+                        "summary": (
+                            getattr(native_result, "summary", "Native ADK Fact Grounding Evaluation complete.")
+                            if native_result is not None
+                            else "Native ADK Fact Grounding Evaluation complete."
+                        ),
+                    }
             except Exception as exc:
                 if self.strict_adk:
                     raise
@@ -539,16 +659,36 @@ class FactGroundingEvaluator:
         required_claims = criteria.get("required_claims", [])
         missing_claims = [rc for rc in required_claims if rc not in matched_claims]
 
-        # Grounding ratio
+        # Grounding ratio (never auto-pass ungrounded substantive output when 0 claims are referenced)
         total_referenced = len(referenced_claims)
+        allow_empty_claims = bool(
+            criteria.get("allow_empty_claims", self.config.get("allow_empty_claims", False))
+        )
+        if isinstance(content_or_claims, str):
+            output_text = content_or_claims.strip()
+        elif isinstance(content_or_claims, (dict, list)):
+            output_text = " ".join(
+                s.strip() for s in _extract_all_strings(content_or_claims) if s.strip()
+            ).strip()
+        else:
+            output_text = ""
+
+        no_claims_error = False
         if total_referenced > 0:
             grounding_ratio = len(matched_claims) / total_referenced
+        elif required_claims:
+            grounding_ratio = 0.0
+        elif allow_empty_claims or not output_text:
+            grounding_ratio = 1.0
         else:
-            grounding_ratio = 1.0 if not required_claims else 0.0
+            grounding_ratio = 0.0
+            no_claims_error = True
 
         min_grounding_score = criteria.get("min_grounding_score", 1.0)
         errors: list[str] = []
 
+        if no_claims_error:
+            errors.append("No grounded claims referenced")
         if ungrounded_claims:
             errors.append(f"Ungrounded/hallucinated claims found: {ungrounded_claims}")
         if missing_claims:
@@ -619,13 +759,20 @@ class AgentEvaluatorBridge:
         self.strict_adk = bool(self.config.get("strict_adk", False)) if strict_adk is None else bool(strict_adk)
         self._eval_ready = is_eval_ready()
         self._native_evaluator = None
+        self._adk_mode: Optional[str] = None
         self._adk_init_error: Optional[str] = None
 
         if self._eval_ready:
             try:
                 adk_eval = importlib.import_module("google.adk.evaluation")
                 evaluator_cls = getattr(adk_eval, "AgentEvaluator")
-                self._native_evaluator = evaluator_cls(self.config)
+                self._adk_mode = _detect_adk_evaluator_mode(evaluator_cls)
+                if self._adk_mode == "instance_config":
+                    self._native_evaluator = evaluator_cls(self.config)
+                elif self._adk_mode == "adk_classmethod":
+                    self._native_evaluator = evaluator_cls
+                else:
+                    self._eval_ready = False
             except Exception as e:
                 if self.strict_adk:
                     raise
@@ -658,15 +805,30 @@ class AgentEvaluatorBridge:
         # If native ADK evaluator is loaded, route to it
         if getattr(self, "_eval_ready", False) and getattr(self, "_native_evaluator", None) is not None:
             try:
-                native_result = self._native_evaluator.evaluate(trajectory, criteria)
-                return {
-                    "passed": bool(getattr(native_result, "passed", True)),
-                    "score": float(getattr(native_result, "score", 1.0)),
-                    "mode": "adk_agentic",
-                    "eval_ready": True,
-                    "details": getattr(native_result, "details", {}),
-                    "summary": getattr(native_result, "summary", "Native ADK Evaluation complete."),
-                }
+                adk_mode = getattr(self, "_adk_mode", None)
+                if adk_mode == "adk_classmethod":
+                    native_result = _invoke_adk_evaluator(
+                        self._native_evaluator,
+                        getattr(self, "config", {}),
+                        trajectory,
+                        criteria,
+                        strict_adk=getattr(self, "strict_adk", False),
+                    )
+                else:
+                    native_result = self._native_evaluator.evaluate(trajectory, criteria)
+                if native_result is not _ADK_NOT_APPLICABLE:
+                    return {
+                        "passed": bool(getattr(native_result, "passed", True)) if native_result is not None else True,
+                        "score": float(getattr(native_result, "score", 1.0)) if native_result is not None else 1.0,
+                        "mode": "adk_agentic",
+                        "eval_ready": True,
+                        "details": getattr(native_result, "details", {}) if native_result is not None else {},
+                        "summary": (
+                            getattr(native_result, "summary", "Native ADK Evaluation complete.")
+                            if native_result is not None
+                            else "Native ADK Evaluation complete."
+                        ),
+                    }
             except Exception as exc:
                 if getattr(self, "strict_adk", False):
                     raise

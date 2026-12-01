@@ -26,6 +26,7 @@ if str(REPO_ROOT) not in sys.path:
 from scripts._hook_common import (  # noqa: E402
     _should_defer_global_hook_to_workspace,
     is_genuine_user_step,
+    is_subagent_session,
     parse_transcript_with_hydration,
     reconfigure_utf8_stdio,
 )
@@ -266,8 +267,6 @@ def evaluate_pre_invocation_payload(
         if (is_zero_based and inv_num >= 1) or (not is_zero_based and inv_num > 1):
             return empty_response
 
-    from scripts.enforce_triad_process_hook import is_subagent_session
-
     transcript_path = payload.get("transcriptPath")
     parsed_steps: list[dict[str, Any]] = []
     if isinstance(transcript_path, str) and transcript_path and Path(transcript_path).is_file():
@@ -361,6 +360,31 @@ def evaluate_pre_invocation_payload(
         host_notice = None
     if host_notice:
         extra_guard += f" | host_io={host_notice}"
+
+    # Lightweight non-blocking session health check (GEMINI.md Rule 1.11)
+    if isinstance(transcript_path, str) and transcript_path:
+        try:
+            tp_obj = Path(transcript_path)
+            if tp_obj.is_file():
+                from scripts.session_guard import (
+                    analyze_transcript_telemetry,
+                    evaluate_session_health,
+                )
+
+                raw_size = tp_obj.stat().st_size
+                if raw_size > 20 * 1024 * 1024:
+                    sh_status, _ = evaluate_session_health(raw_size, 0, active_prompt_tokens=0)
+                else:
+                    tel = analyze_transcript_telemetry(tp_obj)
+                    sh_status, _ = evaluate_session_health(
+                        tel["effective_size_bytes"],
+                        tel["turns"],
+                        active_prompt_tokens=tel["active_prompt_tokens"],
+                    )
+                if sh_status in ("YELLOW", "RED"):
+                    extra_guard += f" | session_health={sh_status} (khuyến nghị /compact & lưu _session-handoff.md)"
+        except Exception:
+            pass
 
     directive_msg = (
         f"{ROUTER_MARKER} branch={branch} | skill={skill} | "

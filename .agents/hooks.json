@@ -16,6 +16,18 @@
     ]
   },
   "universal-quality-gate": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command|invoke_subagent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python ../scripts/pre_tool_guard_hook.py",
+            "timeout": 5
+          }
+        ]
+      }
+    ],
     "PostToolUse": [
       {
         "matcher": "write_file|edit_file|run_command",

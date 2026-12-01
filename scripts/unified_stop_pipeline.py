@@ -28,6 +28,8 @@ if str(REPO_ROOT) not in sys.path:
 
 from scripts._hook_common import (  # noqa: E402
     _should_defer_global_hook_to_workspace,
+    is_genuine_user_step,
+    is_system_hook_feedback_step,
     parse_transcript_with_hydration,
     reconfigure_utf8_stdio,
 )
@@ -113,9 +115,6 @@ def run_unified_stop_pipeline(
     if execution_num > max_retries:
         return {"decision": "allow"}
 
-    if payload.get("continuationActive") is True and execution_num >= max_retries:
-        return {"decision": "allow"}
-
     transcript_path = payload.get("transcriptPath")
     if not transcript_path or not isinstance(transcript_path, str):
         return {"decision": "allow"}
@@ -125,6 +124,28 @@ def run_unified_stop_pipeline(
     steps = parse_transcript_once(t_path)
     if not steps:
         return {"decision": "allow"}
+
+    last_user_idx = -1
+    for idx, step in enumerate(steps):
+        if is_genuine_user_step(step):
+            last_user_idx = idx
+    turn_steps = steps[last_user_idx + 1 :] if last_user_idx >= 0 else list(steps)
+
+    has_escalated_hard_stop = False
+    pipeline_error_retries = 0
+    for s in turn_steps:
+        if not is_system_hook_feedback_step(s):
+            continue
+        blob = f"{s.get('content') or ''}\n{s.get('reason') or ''}\n{s.get('message') or ''}\n{s.get('system_instruction') or ''}"
+        if "[ESCALATED_HARD_STOP]" in blob:
+            has_escalated_hard_stop = True
+        if "[UNIFIED-STOP-PIPELINE-ERROR]" in blob:
+            pipeline_error_retries += 1
+
+    # Do NOT allow early on continuationActive before [ESCALATED_HARD_STOP] has been emitted
+    if payload.get("continuationActive") is True and execution_num >= max_retries:
+        if has_escalated_hard_stop:
+            return {"decision": "allow"}
 
     with SingleTranscriptContext(transcript_path, steps):
         # 1. Harvest global code patterns (failsafe, non-blocking)
@@ -150,6 +171,21 @@ def run_unified_stop_pipeline(
                     blocking_results.append(gate_res)
             except Exception as exc:
                 print(f"[unified_stop_pipeline] gate warning: {exc}", file=sys.stderr)
+                if (
+                    not has_escalated_hard_stop
+                    and execution_num < max_retries
+                    and pipeline_error_retries < max_retries
+                ):
+                    gate_name = getattr(gate, "__name__", str(gate)).rsplit(".", 1)[-1]
+                    blocking_results.append(
+                        {
+                            "decision": "continue",
+                            "reason": (
+                                f"[UNIFIED-STOP-PIPELINE-ERROR] Cổng kiểm soát '{gate_name}' gặp lỗi nội bộ ({exc}). "
+                                "Cảnh báo fail-closed: không bỏ qua kiểm định trong im lặng; kiểm tra lỗi và thử lại."
+                            ),
+                        }
+                    )
 
         if not blocking_results:
             return {"decision": "allow"}

@@ -12,18 +12,18 @@ Thực thi kế hoạch kiến trúc bằng cách bẻ nhỏ công việc thành
 **Nguyên tắc cốt lõi:**
 - Fresh subagent trên từng task: Không làm ô nhiễm ngữ cảnh (context pollution).
 - Kiểm soát tiến độ qua sổ cái (Progress Ledger): Phục hồi hoàn hảo sau context compaction.
-- Vòng lặp sửa lỗi có kiểm soát (Fix-Loop cap): Ngưỡng mặc định Triad là `critic_rounds <= 2`, `qa_rounds <= 2`, `total_cycles <= 3` (theo `GEMINI.md`); chỉ nâng tối đa 5 vòng khi chạy chế độ SDD tách task phức tạp có nâng cấp model (model escalation).
+- Vòng lặp sửa lỗi có kiểm soát (Fix-Loop cap): Đồng bộ nghiêm ngặt trần cầu dao Triad `critic_rounds <= 2`, `qa_rounds <= 2`, `total_cycles <= 3` (theo `GEMINI.md` Điều 1.2); chỉ mở rộng vượt ngưỡng này (tối đa 5 vòng có model escalation) khi Sếp chủ động duyệt mở rộng.
 - Đánh giá toàn nhánh ở cuối chu trình (Whole-branch final review).
 
 ## Cơ Chế Sổ Cái Tiến Độ (Progress Ledger)
 
-Ngữ cảnh hội thoại của AI có thể bị nén (compaction) hoặc mất dấu khi tác vụ kéo dài. Do đó, toàn bộ trạng thái thực thi SDD phải được lưu bền vững vào file sổ cái:
+Ngữ cảnh hội thoại của AI có thể bị nén (compaction) hoặc mất dấu khi tác vụ kéo dài. Do đó, toàn bộ trạng thái thực thi SDD phải được lưu bền vững vào vùng exempt (không bị Stop Hook Check 1 chặn):
 
-- Đường dẫn file: `.harness/sdd/progress.md` (hoặc thư mục workspace riêng biệt của kế hoạch).
+- Đường dẫn file: `.brain/sdd/progress.md` (hoặc `<artifact_dir>/scratch/sdd-progress.md` trong thư mục brain Antigravity, khớp `is_exempt_orchestrator_path`; KHÔNG dùng `.harness/sdd/progress.md` hay ghi `scratch/...` trực tiếp tại root repo).
 - Dòng định danh đầu tiên: `# SDD Ledger — plan: <đường dẫn plan>`
 - Định dạng ghi nhận:
   + Bắt đầu task: `Task <N>: started (<mô tả ngắn>)`
-  + Vòng sửa lỗi: `Task <N>: fix round <R>/5 (<X> addressed, <Y> open; commits <base>..<head>)`
+  + Vòng sửa lỗi: `Task <N>: fix round <R>/3 (<X> addressed, <Y> open; commits <base>..<head>)`
   + Hoàn thành task: `Task <N>: complete (commits <base>..<head>, review clean)`
   + Phán quyết hoãn/park: `Task <N>: parked — <vấn đề> — Ruling: <lý do chấp nhận>`
 
@@ -45,15 +45,13 @@ Khi khôi phục phiên sau compaction: Đọc trực tiếp sổ cái `progress
    - Trả về báo cáo gồm: trạng thái (`DONE` hoặc `DONE_WITH_CONCERNS`), commit hash và kết quả test.
 
 3. **Thẩm định nhiệm vụ (Task-Scoped Review):**
-   - Khởi chạy Reviewer độc lập thẩm định 2 chiều bắt buộc: Tuân thủ Spec (Spec Compliance) VÀ Chất lượng mã nguồn (Task Quality).
+   - Khởi chạy Reviewer độc lập (`TypeName="research"`, `Model="inherit"`) thẩm định 2 chiều bắt buộc: Tuân thủ Spec (Spec Compliance) VÀ Chất lượng mã nguồn (Task Quality).
    - Reviewer đối soát trực tiếp diff commit với brief và các ràng buộc toàn cục.
 
-4. **Vòng lặp sửa lỗi (Fix-Loop — mặc định Triad `critic<=2, qa<=2, total<=3`; SDD phức tạp tối đa 5 vòng):**
-   - Nếu phát hiện lỗi Spec ❌ hoặc lỗi nghiêm trọng (Critical/Important), kích hoạt vòng lặp sửa lỗi.
-   - **Vòng 1 - 3:** Tiếp tục giao cho implementer ban đầu sửa (tận dụng ngữ cảnh đã hiểu rõ code).
-   - **Vòng 4 - 5 (Model Escalation):** Nếu sau 3 vòng vẫn chưa giải quyết dứt điểm, khởi chạy Implementer mới với model mạnh hơn một bậc (ví dụ nâng từ Flash lên Pro) để phá vỡ bế tắc tư duy.
-   - Mỗi vòng sửa đều chạy re-review kiểm chứng.
-   - Nếu chạm mốc vòng 5 mà vẫn còn điểm chưa giải quyết: Trọng tài (Quản đốc/Architect) phân xử (adjudicate), ghi rõ `Ruling:` vào sổ cái và chỉ dừng lại nếu toàn bộ các hướng tiếp theo đều là phỏng đoán.
+4. **Vòng lặp sửa lỗi (Fix-Loop — đồng bộ Triad `critic<=2, qa<=2, total<=3`, trừ khi Sếp chủ động mở rộng):**
+   - Nếu phát hiện lỗi Spec ❌ hoặc lỗi nghiêm trọng (Critical/Important), kích hoạt vòng lặp sửa lỗi theo trần cầu dao Triad `critic_rounds <= 2`, `qa_rounds <= 2`, `total_cycles <= 3`.
+   - **Trong ngưỡng Triad (tối đa `2/2/3`):** Giao `Builder` ban đầu sửa và chạy re-review kiểm chứng; chạm trần `2/2/3` mà chưa xong -> ngắt mạch `ESCALATED` và báo Sếp quyết định.
+   - **Mở rộng có phê duyệt của Sếp (tùy chọn, tối đa vòng 4–5 với Model Escalation):** Chỉ khi Sếp chủ động duyệt mở rộng ngưỡng, mới khởi chạy `Builder` mới với model mạnh hơn để phá vỡ bế tắc, ghi rõ `Ruling:` vào sổ cái `.brain/sdd/progress.md` (hoặc `<artifact_dir>/scratch/sdd-progress.md`).
 
 5. **Nghiệm Thu Toàn Nhánh (Whole-Branch Final Review):**
    - Khi tất cả các task đã `complete`, kích hoạt đợt review toàn diện trên toàn bộ nhánh so với base branch bằng model mạnh nhất.

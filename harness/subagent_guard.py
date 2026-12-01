@@ -312,6 +312,7 @@ class SubagentGuard:
         maker_branch: str,
         target_dir: Optional[Path] = None,
         allow_dirty: bool = False,
+        allow_primary_detach: bool = False,
     ) -> Dict[str, Any]:
         """Đồng bộ nhánh của Maker sang QA workspace (Chống VULN-05)."""
         from harness.triad_protocol import sync_workspace_for_qa
@@ -321,6 +322,22 @@ class SubagentGuard:
             dest,
             repo_root=self.repo_root,
             allow_dirty=allow_dirty,
+            allow_primary_detach=allow_primary_detach,
+        )
+
+    def ensure_qa_workspace_sync(
+        self,
+        maker_branch: str,
+        target_dir: Optional[Path] = None,
+        allow_dirty: bool = False,
+        allow_primary_detach: bool = False,
+    ) -> Dict[str, Any]:
+        """Alias cho `sync_qa_workspace` hỗ trợ truyền `allow_primary_detach`."""
+        return self.sync_qa_workspace(
+            maker_branch=maker_branch,
+            target_dir=target_dir,
+            allow_dirty=allow_dirty,
+            allow_primary_detach=allow_primary_detach,
         )
 
 
@@ -345,12 +362,36 @@ def sync_qa_branch(
     target_dir: Optional[Path] = None,
     repo_root: Optional[Path] = None,
     allow_dirty: bool = False,
+    allow_primary_detach: bool = False,
 ) -> Dict[str, Any]:
     """Hàm module-level đồng bộ branch giữa Maker và QA Auditor."""
     from harness.triad_protocol import sync_workspace_for_qa
     root = Path(repo_root or REPO_ROOT).resolve()
     dest = target_dir or root
-    return sync_workspace_for_qa(maker_branch, dest, repo_root=root, allow_dirty=allow_dirty)
+    return sync_workspace_for_qa(
+        maker_branch,
+        dest,
+        repo_root=root,
+        allow_dirty=allow_dirty,
+        allow_primary_detach=allow_primary_detach,
+    )
+
+
+def ensure_qa_workspace_sync(
+    maker_branch: str,
+    target_dir: Optional[Path] = None,
+    repo_root: Optional[Path] = None,
+    allow_dirty: bool = False,
+    allow_primary_detach: bool = False,
+) -> Dict[str, Any]:
+    """Module-level wrapper cho `sync_workspace_for_qa` với đầy đủ `allow_primary_detach`."""
+    return sync_qa_branch(
+        maker_branch=maker_branch,
+        target_dir=target_dir,
+        repo_root=repo_root,
+        allow_dirty=allow_dirty,
+        allow_primary_detach=allow_primary_detach,
+    )
 
 
 def list_idle_subagents(repo_root: Optional[Path] = None) -> List[SubagentInfo]:

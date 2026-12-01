@@ -367,6 +367,7 @@ def test_verify_browser_cli_workflow(tmp_path, monkeypatch, capsys):
     project = tmp_path / "app"
     project.mkdir()
     (project / "index.html").write_text("app")
+    (project / "test_app_ac.py").write_text("def test_ac1():\n    assert True\n", encoding="utf-8")
     def cli(action, payload=None, actor=None, **options):
         args = ["--workflow", action, "--task-id", "task", "--json"]
         if payload is not None:
@@ -382,7 +383,7 @@ def test_verify_browser_cli_workflow(tmp_path, monkeypatch, capsys):
     cli("design-review", {"verdict": "APPROVE", "spec_sha256": state["spec_sha256"], "report": "checked"}, "reviewer")
     cli("sign-off", {"spec_sha256": state["spec_sha256"], "human_message": "Duyệt"})
     state = cli("implementation", {"report": "built"}, "builder")
-    state = cli("code-review", {"verdict": "APPROVE", "spec_sha256": state["spec_sha256"], "manifest_sha256": state["manifest_sha256"], "report": "checked source. AC1 mapped to test_assertion"}, "critic")
+    state = cli("code-review", {"verdict": "APPROVE", "spec_sha256": state["spec_sha256"], "manifest_sha256": state["manifest_sha256"], "report": "checked source. AC1 mapped to test_ac1"}, "critic")
     store = AppWorkflowStore(tmp_path / "brain")
     data = verification_payload(store, state, partial=True)
     data["verdict"] = "PARTIAL_APPROVE"

@@ -18,6 +18,8 @@ and enforces empirical grounding before allowing the agent turn to stop:
 from __future__ import annotations
 
 import argparse
+import hashlib
+import hmac
 import json
 from pathlib import Path
 import re
@@ -30,6 +32,9 @@ if str(REPO_ROOT) not in sys.path:
 
 from scripts._hook_common import (  # noqa: E402
     _should_defer_global_hook_to_workspace,
+    _strip_system_message_envelope,
+    extract_message_sender,
+    is_subagent_session,
     is_subagent_message_step,
     is_system_hook_feedback_step,
     parse_transcript_with_hydration,
@@ -38,7 +43,13 @@ from scripts._hook_common import (  # noqa: E402
 
 reconfigure_utf8_stdio()
 
-from harness.validators.hallucination_detector import audit_response  # noqa: E402
+from harness.validators.hallucination_detector import (  # noqa: E402
+    _strip_explicit_code_fences,
+    audit_response,
+    verify_api_and_investigation_claims,
+    verify_execution_claims,
+    verify_network_and_routing_claims,
+)
 
 GUARD_MARKER = "[ANTI-HALLUCINATION-GUARD]"
 OTHER_HOOK_MARKERS = (
@@ -181,6 +192,233 @@ NON_ZERO_EXIT_RE = re.compile(
     r"(?:Command exited with code|exit\s*code\s*[:=]|returncode\s*[:=])\s*([1-9]\d*|-\d+)",
     re.IGNORECASE,
 )
+
+_RAW_MESSAGE_SENDER_RE = re.compile(
+    r"^\[Message\](?:[ \t]+(?!content=)[A-Za-z_][A-Za-z0-9_-]*=[^\s\r\n]+)*?[ \t]+sender=([^\s\r\n]+)",
+    re.IGNORECASE,
+)
+_SAFE_CONV_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+_RECEIPT_JSON_PATH_RE = re.compile(
+    r"(?:[`\"']|(?:receipt_path|receipt|report_path)\s*[:=]\s*)"
+    r"((?:[A-Za-z]:[\\/]|/)?[^\s`\"'\r\n<>*{}]+\.json)\b",
+    re.IGNORECASE,
+)
+_INLINE_BACKTICK_RE = re.compile(r"`[^`\r\n]+`")
+
+SUBAGENT_FORGED_TEST_CLAIM_RE = re.compile(
+    r"(?:\b(?:pytest|py\.test|unittest|vitest|jest|cargo\s+test|go\s+test|ruff|mypy|"
+    r"run_pytest_windows(?:\.py)?|lint_harness_skills(?:\.py)?)\b[^\r\n]{0,60}"
+    r"(?:pass(?:ed)?|green|xanh|exit[\s_-]*code\s*(?::|=|\s+)\s*0\b|exited\s+with\s+code\s+0|thành\s+công))"
+    r"|(?:\b[1-9]\d*\s+passed\b)"
+    r"|(?:exited\s+with\s+code\s+0\b|\bexit[\s_-]*code\s*(?::|=|\s+)(?!\s*=)\s*0\b|\breturncode\s*(?::|=)(?!\s*=)\s*0\b)",
+    re.IGNORECASE,
+)
+SUBAGENT_FORGED_HTTP_CLAIM_RE = re.compile(
+    r"(?:###\s*\[EVIDENCE\s+TUPLE\]"
+    r"|\b(?:returned|responded|got|received|verified|observed|yielded|gave|shows?|"
+    r"raw\s+status\s+code\s*[:=]|trả\s+về\s+thực\s+tế|đã\s+trả\s+về|nhận\s+được)\b"
+    r"[^\r\n]{0,40}\bHTTP(?:/[0-9\.]+\s+|\s+)[1-5]\d\d\b"
+    r"|\bHTTP/[0-9\.]+\s+[1-5]\d\d\s+(?:OK|Found|Moved|Unauthorized|Forbidden|Not\s+Found|Payment\s+Required|Internal\s+Server\s+Error)\b)",
+    re.IGNORECASE,
+)
+
+
+def _strip_code_and_inline_backticks(text: str) -> str:
+    """Strip both fenced code blocks and inline backtick code spans before prose claim matching."""
+    no_fences = _strip_explicit_code_fences(text)
+    return _INLINE_BACKTICK_RE.sub(" ", no_fences)
+
+
+def _extract_raw_message_sender(text: str, step: dict[str, Any] | None = None) -> str:
+    """Extract raw-case sender conversationId from a `[Message]` envelope or step metadata."""
+    if text:
+        inner = _strip_system_message_envelope(text)
+        m = _RAW_MESSAGE_SENDER_RE.match(inner)
+        if m:
+            raw = m.group(1).strip().strip("\"'")
+            if raw:
+                return raw
+    if isinstance(step, dict):
+        raw_step_sender = _clean_arg_val(step.get("sender") or "")
+        if raw_step_sender:
+            return raw_step_sender
+    return extract_message_sender(text)
+
+
+def _locate_subagent_transcript(
+    sender_id: str,
+    transcript_path: Path | str | None,
+) -> Path | None:
+    """Locate sibling SubAgent `transcript.jsonl` under the same `brain/` directory safely."""
+    if not sender_id or not transcript_path:
+        return None
+    if not _SAFE_CONV_ID_RE.fullmatch(sender_id) or sender_id in (".", "..") or ".." in sender_id:
+        return None
+
+    try:
+        t_path = Path(transcript_path).resolve()
+    except OSError:
+        return None
+
+    sender_variants = [sender_id]
+    if sender_id.lower() != sender_id:
+        sender_variants.append(sender_id.lower())
+
+    candidate_bases: list[Path] = []
+    parents = t_path.parents
+    if len(parents) > 3 and t_path.parent.name == "logs" and parents[1].name == ".system_generated":
+        candidate_bases.append(parents[3])
+    if len(parents) > 2:
+        candidate_bases.append(parents[2])
+    if len(parents) > 1:
+        candidate_bases.append(parents[1])
+    candidate_bases.append(t_path.parent)
+
+    seen_bases: set[str] = set()
+    for base in candidate_bases:
+        base_key = str(base).lower()
+        if base_key in seen_bases:
+            continue
+        seen_bases.add(base_key)
+        for sid in sender_variants:
+            cand = base / sid / ".system_generated" / "logs" / "transcript.jsonl"
+            try:
+                if cand.is_file() and cand.resolve() != t_path:
+                    return cand
+            except OSError:
+                continue
+    return None
+
+
+def _verify_signed_receipt_in_message(content: str) -> list[str]:
+    """Verify any signed JSON execution receipt path referenced in a SubAgent message."""
+    if not content:
+        return []
+    for match in _RECEIPT_JSON_PATH_RE.finditer(content):
+        raw_p = match.group(1).strip()
+        if not raw_p:
+            continue
+        p = Path(raw_p)
+        if not p.is_absolute():
+            p = (REPO_ROOT / p).resolve()
+        try:
+            if not p.is_file():
+                continue
+            data = json.loads(p.read_text(encoding="utf-8", errors="replace"))
+        except Exception:
+            continue
+        if not isinstance(data, dict):
+            continue
+
+        # 1. Tamper-evident ExecutionEvidenceStore receipt with HMAC key.bin verification
+        key_path = p.parent.parent / "key.bin"
+        if (
+            "signature" in data
+            and "receipt_sha256" in data
+            and key_path.is_file()
+        ):
+            try:
+                unsigned = dict(data)
+                sig = str(unsigned.pop("signature") or "")
+                canonical_with_sha = json.dumps(
+                    unsigned, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+                ).encode("utf-8")
+                expected_sig = hmac.new(
+                    key_path.read_bytes(), canonical_with_sha, hashlib.sha256
+                ).hexdigest()
+                if not hmac.compare_digest(sig, expected_sig):
+                    continue
+                digest = str(unsigned.pop("receipt_sha256") or "")
+                canonical_raw = json.dumps(
+                    unsigned, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+                ).encode("utf-8")
+                if hashlib.sha256(canonical_raw).hexdigest() != digest:
+                    continue
+                if (
+                    data.get("status") == "PASS"
+                    and data.get("exit_code") == 0
+                    and not data.get("timed_out")
+                ):
+                    return [
+                        f"Verified signed execution receipt ({p.name}): exit_code=0",
+                        "Command exited with code 0",
+                    ]
+            except Exception:
+                continue
+    return []
+
+
+def _turn_steps_have_any_command_tool(turn_steps: list[dict[str, Any]]) -> bool:
+    """Return True if any step in `turn_steps` invoked a real shell/command execution tool."""
+    for step in turn_steps:
+        raw_calls = step.get("tool_calls")
+        if isinstance(raw_calls, list):
+            for tc in raw_calls:
+                if not isinstance(tc, dict):
+                    continue
+                fn_obj = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+                tc_name = _clean_arg_val(
+                    tc.get("name") or tc.get("tool") or fn_obj.get("name") or ""
+                ).rsplit(":", 1)[-1].strip()
+                if tc_name in COMMAND_TOOL_NAMES:
+                    return True
+    return False
+
+
+def _verify_subagent_message_evidence(
+    content: str,
+    transcript_path: Path | str | None,
+    step: dict[str, Any] | None = None,
+    *,
+    _subagent_depth: int = 0,
+) -> tuple[list[str], list[str]]:
+    """Verify SubAgent `[Message]` claims strictly against the SubAgent's own transcript tool results or HMAC-signed receipts."""
+    verif_out: list[str] = []
+    api_out: list[str] = []
+
+    if not content:
+        return verif_out, api_out
+
+    is_speculative = bool(SPECULATIVE_TERMS_RE.search(content))
+    has_nonzero_claim = bool(NON_ZERO_EXIT_RE.search(content))
+
+    sender_id = _extract_raw_message_sender(content, step)
+    sub_tp = (
+        _locate_subagent_transcript(sender_id, transcript_path)
+        if sender_id and transcript_path and _subagent_depth < 1
+        else None
+    )
+
+    sub_ran_zero_commands = False
+    if sub_tp is not None:
+        sub_steps = parse_transcript(sub_tp)
+        if sub_steps:
+            sub_ctx = extract_turn_context_detailed(
+                sub_steps,
+                transcript_path=sub_tp,
+                _subagent_depth=_subagent_depth + 1,
+                _is_subagent=True,
+            )
+            if sub_ctx.get("verification_logs") and not is_speculative and not has_nonzero_claim:
+                verif_out.append(str(sub_ctx["verification_logs"]))
+                verif_out.append("Command exited with code 0")
+            if sub_ctx.get("api_logs"):
+                api_out.append(str(sub_ctx["api_logs"]))
+            for s_step in sub_ctx.get("turn_steps") or sub_steps:
+                s_type = str(s_step.get("type") or "")
+                s_src = str(s_step.get("source") or "")
+                s_content = str(s_step.get("content") or "")
+                if (s_type == "SYSTEM_MESSAGE" or s_src == "SYSTEM") and "BROWSER_HOST_FACTS" in s_content:
+                    api_out.append(s_content.strip())
+            if not verif_out and not _turn_steps_have_any_command_tool(sub_ctx.get("turn_steps") or []):
+                sub_ran_zero_commands = True
+
+    if not verif_out and not sub_ran_zero_commands and not is_speculative and not has_nonzero_claim:
+        receipt_chunks = _verify_signed_receipt_in_message(content)
+        if receipt_chunks:
+            verif_out.extend(receipt_chunks)
+
+    return verif_out, api_out
 
 
 def _clean_arg_val(val: Any) -> str:
@@ -328,14 +566,21 @@ def _pop_matching_pending_call(
     return pending_tool_calls.pop(0)
 
 
-def extract_turn_context_detailed(steps: list[dict[str, Any]]) -> dict[str, Any]:
+def extract_turn_context_detailed(
+    steps: list[dict[str, Any]],
+    transcript_path: Path | str | None = None,
+    *,
+    _subagent_depth: int = 0,
+    _is_subagent: bool = False,
+) -> dict[str, Any]:
     """Extract current turn steps, retry count, latest planner response, verification logs, and API logs."""
-    last_user_idx = -1
+    in_subagent = _is_subagent or _subagent_depth > 0 or is_subagent_session(steps)
+    last_boundary_idx = -1
     for idx, step in enumerate(steps):
-        if _is_genuine_user_step(step):
-            last_user_idx = idx
+        if _is_genuine_user_step(step) or (in_subagent and is_subagent_message_step(step)):
+            last_boundary_idx = idx
 
-    turn_steps = steps[last_user_idx + 1 :] if last_user_idx >= 0 else list(steps)
+    turn_steps = steps[last_boundary_idx + 1 :] if last_boundary_idx >= 0 else list(steps)
 
     retry_count = 0
     latest_response = ""
@@ -470,33 +715,34 @@ def extract_turn_context_detailed(steps: list[dict[str, Any]]) -> dict[str, Any]
                 retry_count += 1
             continue
 
-        # SubAgent Reactive Wakeup or Antigravity 2.0 background run_command completions
+        # SubAgent Reactive Wakeup, host BROWSER_HOST_FACTS, or Antigravity 2.0 background run_command completions
         if step_type == "SYSTEM_MESSAGE" or source == "SYSTEM":
             if content.strip():
                 is_sub_msg = is_subagent_message_step(step)
                 is_bg_task_completion = (not is_sub_msg) and bool(
                     BG_TASK_COMPLETION_RE.search(content)
                 )
-                if is_sub_msg or is_bg_task_completion:
-                    api_chunks.append(content.strip())
-                if is_bg_task_completion and not NON_ZERO_EXIT_RE.search(content):
-                    if CANONICAL_TEST_PASS_RE.search(content) or (
-                        SUBAGENT_EXIT_ZERO_RE.search(content)
-                        and (VERIFICATION_RUNNER_RE.search(content) or had_verification_cmd)
-                    ):
-                        verification_chunks.append(content.strip())
-                        verification_chunks.append("Command exited with code 0")
-                elif (
-                    is_sub_msg
-                    and VERIFICATION_RUNNER_RE.search(content)
-                    and (
-                        CANONICAL_TEST_PASS_RE.search(content)
-                        or SUBAGENT_EXIT_ZERO_RE.search(content)
+                if is_sub_msg:
+                    sub_verif, sub_api = _verify_subagent_message_evidence(
+                        content,
+                        transcript_path,
+                        step,
+                        _subagent_depth=_subagent_depth,
                     )
-                    and not SPECULATIVE_TERMS_RE.search(content)
-                ):
-                    verification_chunks.append(content.strip())
-                    verification_chunks.append("Command exited with code 0")
+                    if sub_verif:
+                        verification_chunks.extend(sub_verif)
+                    if sub_api:
+                        api_chunks.extend(sub_api)
+                else:
+                    if is_bg_task_completion or "BROWSER_HOST_FACTS" in content:
+                        api_chunks.append(content.strip())
+                    if is_bg_task_completion and not NON_ZERO_EXIT_RE.search(content):
+                        if CANONICAL_TEST_PASS_RE.search(content) or (
+                            SUBAGENT_EXIT_ZERO_RE.search(content)
+                            and (VERIFICATION_RUNNER_RE.search(content) or had_verification_cmd)
+                        ):
+                            verification_chunks.append(content.strip())
+                            verification_chunks.append("Command exited with code 0")
             continue
 
         if step_type == "USER_INPUT" or source == "USER_EXPLICIT":
@@ -656,6 +902,145 @@ def _turn_has_subagent_dispatch_tool(turn_steps: list[dict[str, Any]]) -> bool:
     return False
 
 
+def _extract_subagent_dispatch_texts(turn_steps: list[dict[str, Any]]) -> list[str]:
+    """Extract outgoing report texts sent by a SubAgent via `send_message` or `finish` AFTER the latest guard block."""
+    last_guard_idx = -1
+    for idx, step in enumerate(turn_steps):
+        if is_system_hook_feedback_step(step):
+            combined_meta = "\n".join(
+                str(step.get(k) or "")
+                for k in ("content", "reason", "message", "system_instruction")
+            )
+            if GUARD_MARKER in combined_meta:
+                last_guard_idx = idx
+
+    effective_steps = turn_steps[last_guard_idx + 1 :] if last_guard_idx >= 0 else turn_steps
+    texts: list[str] = []
+    for step in effective_steps:
+        raw_calls = step.get("tool_calls")
+        if not isinstance(raw_calls, list):
+            continue
+        for tc in raw_calls:
+            if not isinstance(tc, dict):
+                continue
+            fn_obj = tc.get("function") if isinstance(tc.get("function"), dict) else {}
+            raw_name = _clean_arg_val(
+                tc.get("name") or tc.get("tool") or fn_obj.get("name") or ""
+            )
+            norm = raw_name.rsplit(":", 1)[-1].strip()
+            if norm not in ("send_message", "finish"):
+                continue
+            tc_args = _parse_args_dict(
+                tc.get("args")
+                if "args" in tc
+                else tc.get("arguments")
+                if "arguments" in tc
+                else tc.get("input")
+                if "input" in tc
+                else tc.get("parameters")
+            )
+            if norm == "send_message":
+                msg = _clean_arg_val(tc_args.get("Message") or tc_args.get("message") or "")
+                if msg:
+                    texts.append(msg)
+            else:
+                extracted_any = False
+                for key in ("result", "output", "summary", "content", "message"):
+                    val = _clean_arg_val(tc_args.get(key))
+                    if val:
+                        texts.append(val)
+                        extracted_any = True
+                if not extracted_any and tc_args:
+                    try:
+                        texts.append(json.dumps(tc_args, ensure_ascii=False))
+                    except Exception:
+                        pass
+    return texts
+
+
+def _evaluate_subagent_context(
+    ctx: dict[str, Any],
+    *,
+    max_retries: int,
+    execution_num: int,
+) -> dict[str, str]:
+    """Audit SubAgent outgoing reports (`send_message`, `finish`, final response) against real turn tool results."""
+    if ctx.get("calls_ask_question") or ctx.get("has_escalated_hard_stop"):
+        return {"decision": "allow"}
+
+    dispatch_texts = _extract_subagent_dispatch_texts(ctx["turn_steps"])
+    latest_response = str(ctx.get("latest_response") or "").strip()
+    parts = [p.strip() for p in [*dispatch_texts, latest_response] if p and p.strip()]
+    if not parts:
+        return {"decision": "allow"}
+
+    combined_text = "\n\n".join(parts)
+    prose_text = _strip_code_and_inline_backticks(combined_text)
+    verification_logs = ctx.get("verification_logs")
+    api_logs = ctx.get("api_logs")
+
+    violations: list[str] = []
+
+    exec_check = verify_execution_claims(prose_text, execution_logs=verification_logs)
+    unverified_exec = exec_check.get("unverified_claims") or []
+    if unverified_exec:
+        violations.append(
+            f"Tuyên bố kiểm thử/hoàn thành không có bằng chứng exit code 0 trong turn ({', '.join(unverified_exec[:3])})"
+        )
+    elif verification_logs is None:
+        m_forged_test = SUBAGENT_FORGED_TEST_CLAIM_RE.search(prose_text)
+        if m_forged_test:
+            violations.append(
+                f"SubAgent tuyên bố kết quả test/exit code 0 ('{m_forged_test.group(0).strip()}') "
+                "nhưng không có tool run_command kiểm thử đạt exit code 0 trong turn hiện tại"
+            )
+
+    api_check = verify_api_and_investigation_claims(prose_text, execution_logs=api_logs)
+    unverified_api = api_check.get("unverified_api_claims") or []
+    if unverified_api:
+        violations.append(
+            f"SubAgent tuyên bố quyền hạn/kết quả API thiếu raw HTTP log ({', '.join(unverified_api[:3])})"
+        )
+
+    routing_check = verify_network_and_routing_claims(
+        prose_text,
+        execution_logs=api_logs,
+        require_logged_execution=True,
+    )
+    unverified_routing = routing_check.get("unverified_routing_claims") or []
+    if unverified_routing:
+        violations.append(
+            f"SubAgent tuyên bố routing/HTTP lỗi thiếu probe command ({', '.join(unverified_routing[:3])})"
+        )
+    elif api_logs is None and not unverified_api:
+        m_forged_http = SUBAGENT_FORGED_HTTP_CLAIM_RE.search(prose_text)
+        if m_forged_http:
+            violations.append(
+                f"SubAgent tuyên bố trạng thái HTTP/Evidence Tuple ('{m_forged_http.group(0).strip()}') "
+                "nhưng không chạy lệnh network/HTTP probe thực tế trong turn hiện tại"
+            )
+
+    if not violations:
+        return {"decision": "allow"}
+
+    if execution_num > max_retries or ctx["retry_count"] >= max_retries:
+        return {
+            "decision": "continue",
+            "reason": (
+                f"[ESCALATED_HARD_STOP] Cầu dao ngắt mạch đã kích hoạt sau {max_retries} lần cảnh báo "
+                "SubAgent không sửa được vi phạm thực chứng. Dừng và báo lỗi cho Quản đốc."
+            ),
+        }
+
+    return {
+        "decision": "continue",
+        "reason": (
+            f"{GUARD_MARKER} Phát hiện ảo giác trung gian từ SubAgent: {'; '.join(violations)}. "
+            "Yêu cầu chạy lệnh kiểm chứng thực tế hoặc loại bỏ tuyên bố chưa kiểm chứng trước khi gửi báo cáo."
+        ),
+    }
+
+
 def evaluate_transcript(
     transcript_path: Path | str,
     *,
@@ -665,6 +1050,7 @@ def evaluate_transcript(
     termination_reason: str = "",
     check_paths: bool = True,
     _preparsed_steps: list[dict[str, Any]] | None = None,
+    _is_subagent: bool = False,
 ) -> dict[str, str]:
     """Evaluate a transcript JSONL file and return the Stop hook decision payload."""
     if termination_reason and termination_reason != "NO_TOOL_CALL":
@@ -677,7 +1063,19 @@ def evaluate_transcript(
     if not steps:
         return {"decision": "allow"}
 
-    ctx = extract_turn_context_detailed(steps)
+    is_sub = _is_subagent or is_subagent_session(steps)
+    ctx = extract_turn_context_detailed(
+        steps,
+        transcript_path=transcript_path,
+        _is_subagent=is_sub,
+    )
+
+    if is_sub:
+        return _evaluate_subagent_context(
+            ctx,
+            max_retries=max_retries,
+            execution_num=execution_num,
+        )
 
     if ctx.get("calls_ask_question"):
         return {"decision": "allow"}
@@ -782,24 +1180,7 @@ def evaluate_hook_payload(
     if not steps:
         return {"decision": "allow"}
 
-    from scripts.enforce_triad_process_hook import is_subagent_session
-
-    has_subagent_flag = bool(
-        payload.get("isSubagent")
-        or payload.get("is_subagent")
-        or payload.get("parentConversationId")
-        or payload.get("parent_conversation_id")
-        or payload.get("isWorkflowAgent")
-        or payload.get("is_workflow_agent")
-        or payload.get("workflowId")
-        or payload.get("workflow_id")
-    )
-    if is_subagent_session(steps, payload):
-        if has_subagent_flag:
-            return {"decision": "allow"}
-        ctx_probe = extract_turn_context_detailed(steps)
-        if _turn_has_subagent_dispatch_tool(ctx_probe["turn_steps"]):
-            return {"decision": "allow"}
+    subagent_flag = is_subagent_session(steps, payload)
 
     base_dir: Path | None = None
     workspace_paths = payload.get("workspacePaths")
@@ -816,6 +1197,7 @@ def evaluate_hook_payload(
         termination_reason=termination_reason,
         check_paths=check_paths,
         _preparsed_steps=steps,
+        _is_subagent=subagent_flag,
     )
 
 

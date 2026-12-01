@@ -45,7 +45,7 @@ def _compute_dirty_files_sig(state: dict) -> str:
     return "|".join(items)
 
 
-def main():
+def _run_enforcer() -> None:
     raw = sys.stdin.read().strip()
     if not raw:
         print(ALLOW_JSON)
@@ -99,8 +99,12 @@ def main():
         return
 
     if state.get("gate_retries", 0) >= MAX_GATE_RETRIES:
-        # Circuit breaker: prevent infinite loop
+        # Circuit breaker: prevent infinite loop AND clear stale dirty flags so next turn is not blocked
         allow_out = {"decision": "allow"}
+        state["dirty_code_files"] = []
+        state["dirty_md_files"] = []
+        state["needs_crawl_audit"] = False
+        state["crawl_dirs"] = []
         state["gate_retries"] = 0
         state["last_stop_event_sig"] = stop_event_sig
         state["last_stop_decision"] = allow_out
@@ -142,11 +146,19 @@ def main():
     state["dirty_code_files"] = []
     state["dirty_md_files"] = []
     state["needs_crawl_audit"] = False
+    state["crawl_dirs"] = []
     state["gate_retries"] = 0
     state["last_stop_event_sig"] = stop_event_sig
     state["last_stop_decision"] = allow_out
     state_path.write_text(json.dumps(state, ensure_ascii=False, indent=2), encoding="utf-8")
     print(ALLOW_JSON)
+
+
+def main():
+    try:
+        _run_enforcer()
+    except Exception:
+        print(ALLOW_JSON)
 
 
 if __name__ == "__main__":

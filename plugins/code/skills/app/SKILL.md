@@ -9,18 +9,18 @@ Gemini trong Antigravity điều phối tác tử native qua công cụ thực t
 
 ## Quy trình các pha phát triển toàn diện
 
-Quy trình phát triển ứng dụng native khép kín gồm các pha:
+Quy trình phát triển ứng dụng native khép kín gồm **Pha 0 (INTAKE)** + **6 pha chính (Pha 1–6)** kèm các **cổng phụ (sub-phase `3.5`, `4.5`, `5.5`)**:
 
-1. **Pha 0 - INTAKE:** Phỏng vấn làm rõ 3 tham số cốt lõi (Tech Stack, Nơi lưu trữ, Top 3-5 MVP Stories) theo `docs/intake-protocol.md`. Cấm tự ý code khi chưa rõ ý Sếp.
-2. **Pha 1 - DESIGN:** Architect lập Spec 5 mục (Schema 3), bắt buộc có tiêu chí dữ liệu mẫu `AC-SEED`, tiêu chí sức khỏe `AC-HEALTH` và `verification_commands [{id, argv: [...], cwd, ac_ids}]`.
-3. **Pha 2 - DESIGN_REVIEW:** Reviewer độc lập (`TypeName="research"`, `Model="inherit"`) thẩm định Spec theo rubric chung.
-4. **Pha 3 - SIGN_OFF:** Trình đúng Spec SHA256 cho Sếp duyệt.
-5. **Pha 3.5 - UI_CONCEPT (Nếu có UI):** Quản đốc sinh 2–4 ảnh concept bằng `invoke_subagent(TypeName="image-generator", ...)`, Sếp chốt concept qua `ask_question`, lưu visual guideline cho Builder (bypass với non-UI/CLI).
-6. **Pha 4 - IMPLEMENTATION:** Builder (`Workspace="share"`) viết code theo TDD & Karpathy, bám sát visual concept đã duyệt, bắt buộc tạo seed data (mockData.json/seed script) và endpoint `/health` (`AC-HEALTH`), cấm app trắng trơn.
-7. **Pha 4.5 - CODE_CRITIC:** `Code Critic` độc lập (`TypeName="research"`, `Model="inherit"`) soi Spec GAP, boundary logic, dirty mocks và hợp đồng API trước khi bàn giao QA (không sửa mã nguồn).
-8. **Pha 5 - AUDIT & E2E & UAT:** QA Auditor (`Model="flash"`) thực thi `--workflow execute` sinh biên lai Schema 3 `{id, receipt_id}`, kiểm thử toàn bộ AC (bao gồm `AC-SEED`, `AC-HEALTH`), E2E Playwright, giám sát dev server qua `scripts/run_dev_logger.py` (port check & HTTP health check), xuất bảng UAT `docs/human-test-sheet-template.md`.
-9. **Pha 5.5 - SECURITY_AUDIT:** Rà soát bảo mật độc lập (`scripts/run_security_audit.py`, Zero hardcoded secrets, Zero critical vulnerabilities, OWASP & IPC/auth checks) song hành cùng `AC-HEALTH`.
-10. **Pha 6 - PACKAGING:** Tự động sinh launcher 1-click `start-app.bat` và `HDSD-NHANH.md` qua `scripts/generate_launcher.py`.
+- **Pha 0 - INTAKE (Tiền khởi động):** Phỏng vấn làm rõ 3 tham số cốt lõi (Tech Stack, Nơi lưu trữ, Top 3-5 MVP Stories) theo `docs/intake-protocol.md`. Cấm tự ý code khi chưa rõ ý Sếp.
+- **Pha 1 - DESIGN (Pha chính 1/6):** Architect lập Spec 5 mục (Schema 3), bắt buộc có tiêu chí dữ liệu mẫu `AC-SEED`, tiêu chí sức khỏe `AC-HEALTH` và `verification_commands [{id, argv: [...], cwd, ac_ids}]`.
+- **Pha 2 - DESIGN_REVIEW (Pha chính 2/6):** `Design Reviewer` độc lập (`TypeName="research"` read-only, `Model="inherit"`) thẩm định Spec theo rubric chung và trả verdict/findings trực tiếp qua `[Message]`.
+- **Pha 3 - SIGN_OFF (Pha chính 3/6):** Trình đúng Spec SHA256 cho Sếp duyệt.
+  - *Sub-phase 3.5 - UI_CONCEPT (nếu có UI):* Quản đốc sinh 2–4 ảnh concept bằng `invoke_subagent(TypeName="image-generator", ...)`, Sếp chốt concept qua `ask_question`, lưu visual guideline cho Builder (bypass với non-UI/CLI).
+- **Pha 4 - IMPLEMENTATION (Pha chính 4/6):** Builder (`Workspace="share"`) viết code theo TDD & Karpathy, bám sát visual concept đã duyệt, bắt buộc tạo seed data (mockData.json/seed script) và endpoint `/health` (`AC-HEALTH`), cấm app trắng trơn.
+  - *Sub-phase 4.5 - CODE_CRITIC:* `Code Critic` độc lập (`TypeName="research"` read-only, `Model="inherit"`) soi Spec GAP, boundary logic, dirty mocks và hợp đồng API rồi trả verdict/findings trực tiếp qua `[Message]` (không sửa mã nguồn, không ghi đĩa).
+- **Pha 5 - AUDIT & E2E & UAT (Pha chính 5/6):** QA Auditor (`Model="flash"`) thực thi `--workflow execute` sinh biên lai Schema 3 `{id, receipt_id}`, kiểm thử toàn bộ AC (bao gồm `AC-SEED`, `AC-HEALTH`), E2E Playwright, giám sát dev server qua `scripts/run_dev_logger.py` (port check & HTTP health check), xuất bảng UAT `docs/human-test-sheet-template.md`.
+  - *Sub-phase 5.5 - SECURITY_AUDIT:* Rà soát bảo mật độc lập (`scripts/run_security_audit.py`, Zero hardcoded secrets, Zero critical vulnerabilities, OWASP & IPC/auth checks) song hành cùng `AC-HEALTH`.
+- **Pha 6 - PACKAGING (Pha chính 6/6):** Tự động sinh launcher 1-click `start-app.bat` và `HDSD-NHANH.md` qua `scripts/generate_launcher.py`.
 
 ## Bootstrap và routing
 
@@ -39,7 +39,7 @@ Trước khi khởi động Architect, Quản đốc bắt buộc thực hiện 
 
 Gọi Architect theo `agents/app/architect.md`: Spec năm mục scope/design/contracts/acceptance_criteria có ID/description/ui/risks. **Bắt buộc có ít nhất 1 Acceptance Criteria về dữ liệu mẫu (AC-SEED)** cung cấp sẵn dữ liệu mẫu phong phú để demo ngay khi khởi động. Kê khai source/test/config, preview và cách kiểm AC. Lưu JSON và nộp `--workflow spec` với actor Architect.
 
-Gọi Design Reviewer context độc lập theo `agents/app/design_reviewer.md` và rubric chung `rubrics/design_review_rubric.md`; actor khác Architect. Kiểm hợp đồng, lỗi, AC (bao gồm AC-SEED), testability/security/snapshot/gates phù hợp CLI/backend/UI. Task Board profile `rubrics/task-board-design-profile.md` chỉ khi brief chọn benchmark. Ghi report thật, app payload report TEXT gắn `spec_sha256`; REJECT thứ hai pha design ESCALATED. Design PARTIAL_APPROVE không hợp lệ.
+Gọi `Design Reviewer` context độc lập với `TypeName="research"` (read-only sandbox) và `Model="inherit"` theo `agents/app/design_reviewer.md` và rubric chung `rubrics/design_review_rubric.md`; actor khác Architect. Kiểm hợp đồng, lỗi, AC (bao gồm AC-SEED), testability/security/snapshot/gates phù hợp CLI/backend/UI. Task Board profile `rubrics/task-board-design-profile.md` chỉ khi brief chọn benchmark. Vì `Design Reviewer` chạy sandbox chỉ đọc, tác tử trả verdict (`APPROVE`/`REJECT`) và findings trực tiếp qua `[Message]` (KHÔNG tự ghi file report hay tự chạy CLI ghi `.lock`/JSON); Quản đốc hoặc workflow runner tiếp nhận nội dung từ `[Message]` để ghi checkpoint `--workflow design-review` gắn `spec_sha256`. REJECT thứ hai pha design chuyển `ESCALATED`. Design `PARTIAL_APPROVE` không hợp lệ.
 
 ## Pha 3: SIGN_OFF
 
@@ -78,7 +78,7 @@ Với UI chạy local preview theo Spec, giữ process và bàn giao URL/lệnh/
 
 Gọi `Code Critic` độc lập với `TypeName="research"` (read-only sandbox) và `Model="inherit"` theo `agents/app/code_critic.md`:
 - Đối soát mã nguồn Builder với Spec SHA256 đã duyệt, phát hiện Spec GAP, lỗi logic biên (boundary/race/error handling), dirty mocks và vi phạm phạm vi.
-- Nộp kết quả qua `--workflow code-review` gắn đúng `spec_sha256` và `manifest_sha256`; trả findings trực tiếp qua `[Message]` (không sửa source/tests).
+- Vì chạy trong sandbox chỉ đọc (`TypeName="research"`), `Code Critic` trả `VERDICT: APPROVE | REJECT` và findings trực tiếp qua `[Message]` (KHÔNG tự sửa source/tests, KHÔNG tự ghi file report hay tự chạy CLI `--workflow code-review` ghi `.lock`/JSON); Quản đốc hoặc workflow runner tiếp nhận findings từ `[Message]` để ghi checkpoint `--workflow code-review` gắn đúng `spec_sha256` và `manifest_sha256`.
 - Nếu `VERDICT: REJECT`, quay lại Builder sửa và nộp lại cho `Code Critic` (tối đa 2 vòng trước khi `ESCALATED`).
 
 ## Pha 5: AUDIT, E2E & UAT

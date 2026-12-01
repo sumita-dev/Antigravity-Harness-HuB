@@ -42,12 +42,16 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from scripts._hook_common import (  # noqa: E402
+    ANCHORED_USER_SUBAGENT_PREFIXES,
+    SUBAGENT_HEADER_MARKERS,
+    USER_REQUEST_BLOCK_RE,
     _extract_message_body,
     _should_defer_global_hook_to_workspace,
     _strip_system_message_envelope,
     extract_message_sender,
     is_external_non_triad_workspace,
     is_subagent_message_step,
+    is_subagent_session,
     is_system_hook_feedback_step,
     parse_transcript_with_hydration,
     reconfigure_utf8_stdio,
@@ -109,6 +113,11 @@ VERDICT_APPROVE_RE = re.compile(
     r"\bverdict[\*_`\"']*\s*[:=][\s\*_`\"']*(?:APPROVE|APPROVED|PASS|PASSED)\b",
     re.IGNORECASE,
 )
+_PRIOR_VERDICT_REF_RE = re.compile(
+    r"\(\s*[^()\r\n]{0,60}\b(?:prior|previous|earlier|old|former|resolved|fixed|trước\s+đó|vòng\s+trước)\b"
+    r"[^()\r\n]{0,40}\bverdict[\*_`\"']*\s*[:=][^()\r\n]*\)",
+    re.IGNORECASE,
+)
 
 EXEMPT_PATH_SEGMENTS = (
     "/.gemini/antigravity/brain/",
@@ -119,41 +128,17 @@ EXEMPT_PATH_SEGMENTS = (
     "/memory/",
 )
 
-SUBAGENT_HEADER_MARKERS = (
-    "# FIXED PREFIX:",
-    "SYSTEM INVARIANTS & ROLE SPECIFICATION",
-    "You are the **",
-    "<subagent_reminder>",
-    "Role: App Builder (Maker).",
-    "Role: Content Creator (Maker).",
-)
-
-ANCHORED_USER_SUBAGENT_PREFIXES = (
-    "# FIXED PREFIX:",
-    "<subagent_reminder>",
-    "SYSTEM INVARIANTS & ROLE SPECIFICATION",
-    "Role: App Builder (Maker)",
-    "Role: Content Creator (Maker)",
-    "Role: Code Critic",
-    "Role: QA Auditor",
-    "Role: Compliance Critic",
-    "Role: Web Researcher",
-)
-
-USER_REQUEST_BLOCK_RE = re.compile(
-    r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>",
-    re.IGNORECASE | re.DOTALL,
-)
+_TEMPLATE_PATH_CHARS = ("<", ">", "*", "{", "}")
 
 REPORT_PATH_KV_RE = re.compile(
-    r"(?i)\b(?:report_path|report|báo\s*cáo)\s*[:=]\s*[`\"']?([^\s`\"'\r\n]+(?:\.md|\.json|\.txt|\.log|\.html|\.csv))[`\"']?"
+    r"(?i)\b(?:report_path|report|báo\s*cáo)\s*[:=]\s*[`\"']?([^\s`\"'\r\n<>*{}]+(?:\.md|\.json|\.txt|\.log|\.html|\.csv))[`\"']?"
 )
 REPORT_PATH_LINK_RE = re.compile(
-    r"\[(?:report|báo\s*cáo|spec)\]\((?:file:///?)?([^\s\)\r\n]+(?:\.md|\.json|\.txt|\.log|\.html|\.csv))\)",
+    r"\[(?:report|báo\s*cáo|spec)\]\((?:file:///?)?([^\s\)\r\n<>*{}]+(?:\.md|\.json|\.txt|\.log|\.html|\.csv))\)",
     re.IGNORECASE,
 )
 REPORT_PATH_TOKEN_RE = re.compile(
-    r"[`\"']((?:[A-Za-z]:[\\/]|/|(?:\.gemini|brain|\.brain|artifacts)[\\/])[^\s`\"'\r\n]+(?:\.md|\.json|\.txt|\.log|\.html|\.csv))[`\"']",
+    r"[`\"']((?:[A-Za-z]:[\\/]|/|(?:\.gemini|brain|\.brain|artifacts)[\\/])[^\s`\"'\r\n<>*{}]+(?:\.md|\.json|\.txt|\.log|\.html|\.csv))[`\"']",
     re.IGNORECASE,
 )
 
@@ -210,7 +195,11 @@ MKT_CREATOR_RE = re.compile(
     re.IGNORECASE,
 )
 RESEARCHER_RE = re.compile(
-    r"\b(?:researcher|web[\s_-]*researcher|scout|architect)\b",
+    r"\b(?:researcher|web[\s_-]*researcher|scout)\b",
+    re.IGNORECASE,
+)
+ARCHITECT_RE = re.compile(
+    r"\b(?:architect|system[\s_-]*architect|solution[\s_-]*architect)\b",
     re.IGNORECASE,
 )
 TIER2_FAST_TRACK_RE = re.compile(
@@ -226,10 +215,31 @@ PATCH_FILE_HEADER_RE = re.compile(
     r"(?m)^(?:\*\*\*\s+(?:Update|Add|Delete)\s+File:\s*|(?:\+\+\+|---)\s+[ab]/)([^\r\n]+)"
 )
 SHELL_MUTATION_RE = re.compile(
-    r"(?:\b(?:Set-Content|Out-File|Add-Content|WriteAllText|WriteAllLines|git\s+apply|tee)\b|"
-    r"\bsed\s+-i\b|\bopen\([^)]*['\"][wa]\+?['\"]|\.(?:write_text|write_bytes)\s*\()",
+    r"(?:\b(?:Set-Content|Out-File|Add-Content|Copy-Item|Move-Item|WriteAllText|WriteAllLines|git\s+apply|tee)\b|"
+    r"\bsed\s+-i\b|\bopen\([^)]*['\"][wa]\+?['\"]|\.(?:write_text|write_bytes)\s*\(|"
+    r"\bnode\s+(?:-[a-zA-Z]+\s+)*-e\b)",
     re.IGNORECASE,
 )
+_SHELL_FD_AND_NULL_RE = re.compile(
+    r"(?:[12]?>&[12]|>>?\s*(?:/dev/null|\$null|nul\b))",
+    re.IGNORECASE,
+)
+_SHELL_REDIRECT_RE = re.compile(
+    r"(?<![-=<>!12])>>?(?!=|&)\s*[\"']?([^\s\"'|;&\r\n]+)"
+)
+_SHELL_TARGET_FLAG_RE = re.compile(
+    r"(?i)(?:-(?:Path|LiteralPath|FilePath|Destination|OutFile)\s+|-o\s+)[\"']?([^\s\"'|;&\r\n]+)"
+)
+_SHELL_PATH_TOKEN_RE = re.compile(
+    r"[\"']([^\"'\r\n]+?\.(?:py|pyi|js|jsx|ts|tsx|json|md|txt|yaml|yml|toml|html|css|ps1|sh|sql|env|cfg|ini|gitignore))[\"']"
+    r"|(?:^|\s)((?:[A-Za-z]:[\\/]|[./\\])?[^\s\"'|;&\r\n]+\.(?:py|pyi|js|jsx|ts|tsx|json|md|txt|yaml|yml|toml|html|css|ps1|sh|sql|env|cfg|ini|gitignore))(?=$|\s|[;|&])",
+    re.IGNORECASE,
+)
+_NODE_WRITE_HINT_RE = re.compile(
+    r"(?:writeFile|appendFile|copyFile|rename|unlink|rmSync|mkdir|createWriteStream|fs\.)",
+    re.IGNORECASE,
+)
+_SHELL_SEGMENT_SPLIT_RE = re.compile(r"\s*(?:&&|\|\||;|\r?\n)\s*")
 
 
 SHELL_EXEMPT_PATH_RE = re.compile(
@@ -238,13 +248,51 @@ SHELL_EXEMPT_PATH_RE = re.compile(
 )
 
 
+def _is_exempt_shell_target(target: str) -> bool:
+    cleaned = target.strip().strip("\"'")
+    if not cleaned:
+        return False
+    return bool(SHELL_EXEMPT_PATH_RE.search(cleaned)) or is_exempt_orchestrator_path(cleaned)
+
+
 def _is_shell_file_mutation(cmd_line: str) -> bool:
-    """Detect direct file-writing patterns inside run_command outside exempt paths."""
-    if not cmd_line or not SHELL_MUTATION_RE.search(cmd_line):
+    """Detect direct file-writing patterns inside run_command outside exempt paths (per-segment, no bypass)."""
+    if not cmd_line or not cmd_line.strip():
         return False
-    if SHELL_EXEMPT_PATH_RE.search(cmd_line):
-        return False
-    return True
+
+    for seg in _SHELL_SEGMENT_SPLIT_RE.split(cmd_line):
+        seg_s = seg.strip()
+        if not seg_s:
+            continue
+
+        cleaned_for_redir = _SHELL_FD_AND_NULL_RE.sub(" ", seg_s)
+        redir_targets = [m.group(1).strip() for m in _SHELL_REDIRECT_RE.finditer(cleaned_for_redir)]
+
+        has_cmd_mut = bool(SHELL_MUTATION_RE.search(seg_s))
+        if has_cmd_mut and re.search(r"\bnode\s+(?:-[a-zA-Z]+\s+)*-e\b", seg_s, re.IGNORECASE):
+            # Only treat `node -e` as file mutation when writing/modifying files or redirecting
+            if not _NODE_WRITE_HINT_RE.search(seg_s) and not redir_targets:
+                has_cmd_mut = False
+
+        if not has_cmd_mut and not redir_targets:
+            continue
+
+        targets: list[str] = list(redir_targets)
+        for m in _SHELL_TARGET_FLAG_RE.finditer(seg_s):
+            t = m.group(1).strip()
+            if t and t not in targets:
+                targets.append(t)
+        for m in _SHELL_PATH_TOKEN_RE.finditer(seg_s):
+            t = (m.group(1) or m.group(2) or "").strip()
+            if t and t not in targets:
+                targets.append(t)
+
+        # Exempt ONLY when we have explicit target(s) and ALL targets are exempt paths
+        if targets and all(_is_exempt_shell_target(t) for t in targets):
+            continue
+        return True
+
+    return False
 
 
 def _clean_arg_val(val: Any) -> str:
@@ -325,74 +373,6 @@ def _is_planner_step(step: dict[str, Any]) -> bool:
     step_type = str(step.get("type") or "")
     role = str(step.get("role") or "")
     return step_type == "PLANNER_RESPONSE" or role in ("assistant", "model")
-
-
-def is_subagent_session(
-    steps: list[dict[str, Any]],
-    payload: dict[str, Any] | None = None,
-) -> bool:
-    """Detect whether the current session belongs to an invoked SubAgent or `run_workflow` worker rather than Root Orchestrator."""
-    if isinstance(payload, dict):
-        if (
-            payload.get("isSubagent")
-            or payload.get("is_subagent")
-            or payload.get("isWorkflowAgent")
-            or payload.get("is_workflow_agent")
-        ):
-            return True
-        parent_id = _clean_arg_val(
-            payload.get("parentConversationId") or payload.get("parent_conversation_id")
-        )
-        if parent_id:
-            return True
-        workflow_id = _clean_arg_val(
-            payload.get("workflowId") or payload.get("workflow_id")
-        )
-        if workflow_id:
-            return True
-
-    if not steps:
-        return False
-
-    for step in steps:
-        for tc_name, _ in _extract_step_tool_calls(step):
-            if tc_name == "finish":
-                return True
-        step_tool = _normalize_tool_name(
-            step.get("tool") or step.get("name") or step.get("tool_name") or ""
-        )
-        if step_tool == "finish":
-            return True
-
-    first_step = steps[0]
-    first_type = str(first_step.get("type") or "")
-    first_source = str(first_step.get("source") or "")
-    first_content = str(first_step.get("content") or "")
-    if (first_type == "SYSTEM_MESSAGE" or first_source == "SYSTEM") and (
-        "[Message]" in first_content and "sender=" in first_content
-    ):
-        return True
-
-    checked_user = False
-    for step in steps:
-        if _is_planner_step(step):
-            break
-        s_type = str(step.get("type") or "")
-        s_source = str(step.get("source") or "")
-        s_content = str(step.get("content") or "")
-        if s_type == "SYSTEM_MESSAGE" or s_source == "SYSTEM":
-            if any(m in s_content for m in SUBAGENT_HEADER_MARKERS):
-                return True
-        elif s_type == "USER_INPUT" or s_source == "USER_EXPLICIT":
-            if not checked_user:
-                checked_user = True
-                m_req = USER_REQUEST_BLOCK_RE.search(s_content)
-                inner_user = m_req.group(1) if m_req else s_content
-                trimmed_user = inner_user.lstrip()
-                if any(trimmed_user.startswith(pref) for pref in ANCHORED_USER_SUBAGENT_PREFIXES):
-                    return True
-
-    return False
 
 
 def is_exempt_orchestrator_path(
@@ -704,6 +684,8 @@ def _parse_optional_int(val: Any) -> int | None:
 
 def _is_token_report_artifact(path_str: str) -> bool:
     """Return True if a backtick/quote token path looks like a report/artifact rather than repo source or raw data."""
+    if not path_str or any(ch in path_str for ch in _TEMPLATE_PATH_CHARS):
+        return False
     norm = path_str.replace("\\", "/").lower()
     basename = Path(norm).name.lower()
     ext = Path(norm).suffix.lower()
@@ -849,7 +831,10 @@ def classify_subagent_role(tc_args: dict[str, Any]) -> dict[str, Any]:
     is_qa = bool(QA_AUDITOR_RE.search(header_text)) and not is_critic_or_reviewer
     is_app_maker = (bool(APP_MAKER_RE.search(header_text)) or is_e2e_engineer) and not (is_critic_or_reviewer or is_qa)
     is_mkt_creator = bool(MKT_CREATOR_RE.search(header_text)) and not (is_critic_or_reviewer or is_qa or is_app_maker)
-    is_researcher = (type_name.lower() == "research") or bool(RESEARCHER_RE.search(header_text))
+    is_architect = bool(ARCHITECT_RE.search(header_text)) and not (is_critic_or_reviewer or is_qa)
+    is_researcher = (not is_critic_or_reviewer) and (
+        (type_name.lower() == "research") or bool(RESEARCHER_RE.search(header_text))
+    )
 
     return {
         "role": role_str,
@@ -866,6 +851,7 @@ def classify_subagent_role(tc_args: dict[str, Any]) -> dict[str, Any]:
         "is_qa": is_qa,
         "is_app_maker": is_app_maker,
         "is_mkt_creator": is_mkt_creator,
+        "is_architect": is_architect,
         "is_researcher": is_researcher,
     }
 
@@ -1119,9 +1105,6 @@ def evaluate_transcript(
     if execution_num >= max_retries + 1:
         return {"decision": "allow"}
 
-    if eff_payload.get("continuationActive") is True and execution_num >= max_retries:
-        return {"decision": "allow"}
-
     steps = parse_transcript(transcript_path)
     if not steps:
         return {"decision": "allow"}
@@ -1154,9 +1137,13 @@ def evaluate_transcript(
     unresolved_rejections: dict[str, dict[str, Any]] = {}
     candidate_report_paths: list[str] = []
     seen_candidate_norms: set[str] = set()
+    handoff_required_report_paths: list[str] = []
+    seen_handoff_norms: set[str] = set()
     has_subagent_message = False
     handoff_violations_by_role: dict[str, str] = {}
     has_workspace_sync = False
+    is_readonly_l1_router = False
+    invalid_inline_triad_workflows: list[str] = []
     last_kill_all_pos: tuple[int, int] = (-1, -1)
     last_selective_kill_pos: tuple[int, int] = (-1, -1)
     tier2_text_fragments: list[str] = []
@@ -1187,6 +1174,16 @@ def evaluate_transcript(
         reason = str(step.get("reason") or "")
         message = str(step.get("message") or "")
 
+        step_type_u = str(step.get("type") or "").strip().upper()
+        step_src_u = str(step.get("source") or "").strip().upper()
+        if (
+            is_system_hook_feedback_step(step)
+            or step_type_u == "SYSTEM_MESSAGE"
+            or step_src_u in ("SYSTEM", "SYSTEM_SDK", "HOST", "HOOK")
+        ):
+            combined_meta = f"{content}\n{reason}\n{message}"
+            if "[AUTO-SKILL-ROUTER]" in combined_meta and "triad=Read-Only / L1 Analysis" in combined_meta:
+                is_readonly_l1_router = True
         if is_system_hook_feedback_step(step):
             combined_meta = f"{content}\n{reason}\n{message}"
             if GUARD_MARKER in combined_meta:
@@ -1248,6 +1245,15 @@ def evaluate_transcript(
                     if not is_exempt_orchestrator_path(p, eff_payload):
                         if p not in non_exempt_mutations:
                             non_exempt_mutations.append(p)
+            elif tc_name == "run_workflow":
+                inline_script = _clean_arg_val(tc_args.get("Script") or tc_args.get("script") or "")
+                script_path_val = _clean_arg_val(
+                    tc_args.get("ScriptPath") or tc_args.get("script_path") or ""
+                )
+                if inline_script and not script_path_val:
+                    if not _script_ast_calls_triad_workflow(inline_script):
+                        desc = _clean_arg_val(tc_args.get("Description") or tc_args.get("description") or "inline_script")
+                        invalid_inline_triad_workflows.append(desc)
             elif tc_name == "invoke_subagent":
                 rec = spawn_step_to_record.get((g_idx, tc_seq))
                 if rec is None:
@@ -1263,13 +1269,13 @@ def evaluate_transcript(
                 if r_info["is_app_maker"] or r_info["is_e2e_engineer"] or r_info["is_mkt_creator"]:
                     for rej_entry in unresolved_rejections.values():
                         rej_entry["remediated"] = True
-                elif r_info["is_researcher"] and "design_reviewer" in unresolved_rejections:
+                elif (r_info["is_researcher"] or r_info.get("is_architect")) and "design_reviewer" in unresolved_rejections:
                     unresolved_rejections["design_reviewer"]["remediated"] = True
                 prompt_val = _clean_arg_val(tc_args.get("Prompt") or tc_args.get("prompt"))
                 _check_downstream_handoff_context(
                     rec["role_info"],
                     prompt_val,
-                    candidate_report_paths,
+                    handoff_required_report_paths,
                     handoff_violations_by_role,
                 )
             elif tc_name == "send_message":
@@ -1291,12 +1297,12 @@ def evaluate_transcript(
                     if tr_info["is_app_maker"] or tr_info["is_e2e_engineer"] or tr_info["is_mkt_creator"]:
                         for rej_entry in unresolved_rejections.values():
                             rej_entry["remediated"] = True
-                    elif tr_info["is_researcher"] and "design_reviewer" in unresolved_rejections:
+                    elif (tr_info["is_researcher"] or tr_info.get("is_architect")) and "design_reviewer" in unresolved_rejections:
                         unresolved_rejections["design_reviewer"]["remediated"] = True
                     _check_downstream_handoff_context(
                         target_rec["role_info"],
                         msg_val,
-                        candidate_report_paths,
+                        handoff_required_report_paths,
                         handoff_violations_by_role,
                     )
             elif tc_name == "manage_subagents":
@@ -1394,13 +1400,16 @@ def evaluate_transcript(
                 v_bucket = _checker_verdict_bucket(msg_role_info)
                 if v_bucket is not None:
                     msg_body = _extract_message_body(_strip_system_message_envelope(content))
-                    m_rej = VERDICT_REJECT_RE.search(msg_body)
-                    m_app = VERDICT_APPROVE_RE.search(msg_body)
-                    is_rej_verdict = m_rej is not None and (
-                        m_app is None or m_rej.start() < m_app.start()
+                    verdict_scan_body = _PRIOR_VERDICT_REF_RE.sub(" ", msg_body)
+                    rej_matches = list(VERDICT_REJECT_RE.finditer(verdict_scan_body))
+                    app_matches = list(VERDICT_APPROVE_RE.finditer(verdict_scan_body))
+                    last_rej = rej_matches[-1] if rej_matches else None
+                    last_app = app_matches[-1] if app_matches else None
+                    is_rej_verdict = last_rej is not None and (
+                        last_app is None or last_rej.start() > last_app.start()
                     )
-                    is_app_verdict = m_app is not None and (
-                        m_rej is None or m_app.start() < m_rej.start()
+                    is_app_verdict = last_app is not None and (
+                        last_rej is None or last_app.start() > last_rej.start()
                     )
                     if is_rej_verdict:
                         prev_cnt = int(unresolved_rejections.get(v_bucket, {}).get("count", 0))
@@ -1408,30 +1417,52 @@ def evaluate_transcript(
                             "role": msg_role_info["role"] or v_bucket,
                             "remediated": False,
                             "count": prev_cnt + 1,
+                            "rejected_at_step": step_idx,
                         }
                     elif is_app_verdict:
-                        if (
-                            v_bucket in unresolved_rejections
-                            and unresolved_rejections[v_bucket].get("remediated")
-                        ):
-                            unresolved_rejections.pop(v_bucket, None)
+                        if v_bucket in unresolved_rejections:
+                            rej_entry = unresolved_rejections[v_bucket]
+                            can_clear = bool(rej_entry.get("remediated"))
+                            if not can_clear and v_bucket == "qa":
+                                rej_step = int(rej_entry.get("rejected_at_step", -1))
+                                has_fresh_qa_rerun = any(
+                                    rej_step < inv_i < step_idx and r["role_info"]["is_qa"]
+                                    for inv_i, _, _, r in subagent_invocations
+                                ) or any(
+                                    rej_step < sm["step_idx"] < step_idx and sm["role_info"]["is_qa"]
+                                    for sm in tracked_send_messages
+                                )
+                                can_clear = has_fresh_qa_rerun
+                            if can_clear:
+                                unresolved_rejections.pop(v_bucket, None)
 
-            def _add_candidate_report(raw_cand: str) -> None:
+            is_msg_from_research = bool(
+                msg_role_info is not None
+                and msg_role_info.get("type_name", "").lower() == "research"
+            )
+
+            def _add_candidate_report(raw_cand: str, *, explicit: bool) -> None:
                 cand_clean = raw_cand.strip()
-                if not cand_clean:
+                if not cand_clean or any(ch in cand_clean for ch in _TEMPLATE_PATH_CHARS):
                     return
-                cand_key = _resolve_candidate_report_path(cand_clean, eff_payload).as_posix().lower()
-                if cand_key not in seen_candidate_norms:
-                    seen_candidate_norms.add(cand_key)
-                    candidate_report_paths.append(cand_clean)
+                cand_resolved = _resolve_candidate_report_path(cand_clean, eff_payload)
+                cand_key = cand_resolved.as_posix().lower()
+                if explicit or cand_resolved.is_file() or not is_msg_from_research:
+                    if cand_key not in seen_candidate_norms:
+                        seen_candidate_norms.add(cand_key)
+                        candidate_report_paths.append(cand_clean)
+                if explicit or cand_resolved.is_file():
+                    if cand_key not in seen_handoff_norms:
+                        seen_handoff_norms.add(cand_key)
+                        handoff_required_report_paths.append(cand_clean)
 
             for regex in (REPORT_PATH_KV_RE, REPORT_PATH_LINK_RE):
                 for match in regex.finditer(s_text):
-                    _add_candidate_report(match.group(1))
+                    _add_candidate_report(match.group(1), explicit=True)
             for match in REPORT_PATH_TOKEN_RE.finditer(s_text):
                 cand_path = match.group(1).strip()
                 if cand_path and _is_token_report_artifact(cand_path):
-                    _add_candidate_report(cand_path)
+                    _add_candidate_report(cand_path, explicit=False)
 
         step_tool = _normalize_tool_name(step.get("tool") or step.get("name") or "")
         if step_tool in MUTATION_TOOL_NAMES:
@@ -1456,11 +1487,7 @@ def evaluate_transcript(
         return {"decision": "allow"}
 
     def _finalize_violation(violation: dict[str, str]) -> dict[str, str]:
-        """Apply circuit breaker / continuationActive guard ONLY when a real violation exists."""
-        if eff_payload.get("continuationActive") is True and (
-            execution_num >= max_retries or retry_count >= max_retries
-        ):
-            return {"decision": "allow"}
+        """Apply circuit breaker guard ONLY when a real violation exists; emit [ESCALATED_HARD_STOP] before allowing closure."""
         if execution_num > max_retries or retry_count >= max_retries:
             return {
                 "decision": "continue",
@@ -1504,17 +1531,35 @@ def evaluate_transcript(
     ):
         return {"decision": "allow"}
 
-    # Check 1 (VULN-01A): Direct code/project file mutation by Root Orchestrator with 0 subagents
-    # Never exempt direct Root Orchestrator file edits even if run_workflow was also invoked (T21).
-    if non_exempt_mutations and len(subagent_invocations) == 0:
+    # Check 1 (VULN-01A): Direct code/project file mutation by Root Orchestrator without valid Maker delegation.
+    # Never exempt direct Root Orchestrator edits via a random research subagent or non-Triad inline run_workflow (T21).
+    has_valid_maker_delegation = any(
+        rec["role_info"]["is_app_maker"]
+        or rec["role_info"]["is_e2e_engineer"]
+        or rec["role_info"]["is_mkt_creator"]
+        for _, _, _, rec in subagent_invocations
+    ) or any(
+        sm["role_info"]["is_app_maker"]
+        or sm["role_info"]["is_e2e_engineer"]
+        or sm["role_info"]["is_mkt_creator"]
+        for sm in tracked_send_messages
+    )
+    if non_exempt_mutations and not has_valid_maker_delegation:
         sample = ", ".join(Path(p).name if p != "<unscoped_patch>" else p for p in non_exempt_mutations[:3])
+        wf_extra = ""
+        if invalid_inline_triad_workflows:
+            wf_extra = (
+                " Lưu ý: lệnh `run_workflow` inline không gọi quy trình Triad hợp lệ "
+                "(`run_app_triad`/`run_marketing_triad`)."
+            )
         return _finalize_violation({
             "decision": "continue",
             "reason": (
                 f"{GUARD_MARKER} Vi phạm Quy tắc 1.5 (Mandatory SubAgent Delegation): "
                 f"Quản đốc đã trực tiếp chỉnh sửa tệp dự án ({sample}) mà không phân quyền "
-                "qua `invoke_subagent`. Yêu cầu thực thi đúng chu trình Dynamic Triad "
-                "(Maker -> Critic -> QA Auditor) và dọn dẹp bằng `manage_subagents(Action='kill_all')`."
+                "qua SubAgent Maker/Builder/Creator hợp lệ (không thể lách bằng subagent research). "
+                "Yêu cầu thực thi đúng chu trình Dynamic Triad "
+                f"(Maker -> Critic -> QA Auditor) và dọn dẹp bằng `manage_subagents(Action='kill_all')`.{wf_extra}"
             ),
         })
 
@@ -1717,6 +1762,17 @@ def evaluate_transcript(
                 "Vi phạm thứ tự Dynamic Marketing Triad (Mục 2): Lần gọi Creator cuối cùng diễn ra SAU Compliance Critic và chưa được thẩm định lại"
             )
 
+    has_any_maker_or_mutation = bool(
+        non_exempt_mutations or has_app_maker or has_e2e_engineer or has_mkt_creator
+    )
+    all_invocations_research = bool(subagent_invocations) and all(
+        _clean_arg_val(tc_args.get("TypeName") or tc_args.get("type_name")).lower() == "research"
+        for _, _, tc_args, _ in subagent_invocations
+    )
+    is_readonly_l1_turn = (not has_any_maker_or_mutation) and (
+        is_readonly_l1_router or all_invocations_research
+    )
+
     model_tier_violations_by_role: dict[str, str] = {}
     sandbox_violations_by_role: dict[str, str] = {}
     for (_, _, tc_args, rec) in subagent_invocations:
@@ -1730,9 +1786,12 @@ def evaluate_transcript(
             or c["is_content_critic"]
             or c["is_e2e_critic"]
         )
+        # Live Bug #1 fix: Read-Only L1 Analysis research auditors (e.g. Security Auditor / Architecture Auditor
+        # with TypeName="research" and zero code mutations/makers) are NOT Build Triad QA Auditors.
+        is_build_qa = c["is_qa"] and not (is_readonly_l1_turn and type_val == "research")
         rk = (
             "qa"
-            if c["is_qa"]
+            if is_build_qa
             else "code_critic"
             if c["is_code_critic"]
             else "design_reviewer"
@@ -1746,18 +1805,30 @@ def evaluate_transcript(
             else (c["role"] or "other").lower()
         )
         if is_deep_critic:
-            if type_val == "self":
+            if type_val in ("", "self"):
                 role_label = c["role"] or "Critic/Reviewer"
+                bad_type = (
+                    f"TypeName='{type_val}'"
+                    if type_val
+                    else "thiếu TypeName (mặc định không cô lập)"
+                )
                 sandbox_violations_by_role[rk] = (
-                    f"Vi phạm phân quyền Sandbox: Cấm dùng TypeName='self' cho {role_label} (bắt buộc dùng TypeName='research' hoặc subagent read-only)"
+                    f"Vi phạm phân quyền Sandbox: Cấm dùng {bad_type} cho {role_label} "
+                    "(bắt buộc dùng TypeName='research' hoặc subagent read-only)"
                 )
             else:
                 sandbox_violations_by_role.pop(rk, None)
-        if c["is_qa"]:
-            if model_val == "inherit":
+        if is_build_qa:
+            if model_val in ("", "inherit", "pro"):
                 role_label = c["role"] or "QA Auditor"
+                bad_model = (
+                    f"Model='{model_val}'"
+                    if model_val
+                    else "thiếu Model (mặc định inherit)"
+                )
                 model_tier_violations_by_role[rk] = (
-                    f"Vi phạm Quy tắc 1.9 (Explicit Model Tiering): Cấm dùng Model='inherit' cho {role_label}"
+                    f"Vi phạm Quy tắc 1.9 (Explicit Model Tiering): Cấm dùng {bad_model} cho {role_label} "
+                    "(bắt buộc dùng Model='flash' hoặc 'flash_lite')"
                 )
             else:
                 model_tier_violations_by_role.pop(rk, None)
@@ -1833,7 +1904,10 @@ def evaluate_transcript(
         })
 
     # Check 3 (VULN-05): Branch Blindness Guard
+    # Covers BOTH Code Critic (inherit) AND QA Auditor (inherit, OR separate branch/share worktree)
+    # whenever Maker runs on branch/share without an explicit workspace sync.
     maker_workspaces: list[tuple[int, str]] = []
+    critic_workspaces: list[tuple[int, str]] = []
     qa_workspaces: list[tuple[int, str]] = []
     ws_check_items = [
         (step_idx, tc_args, rec["role_info"]) for step_idx, _, tc_args, rec in subagent_invocations
@@ -1843,20 +1917,33 @@ def evaluate_transcript(
         if c["is_app_maker"] or c["is_mkt_creator"]:
             if ws_val in ("branch", "share"):
                 maker_workspaces.append((step_idx, ws_val))
+        if c["is_code_critic"]:
+            critic_workspaces.append((step_idx, ws_val))
         if c["is_qa"]:
             qa_workspaces.append((step_idx, ws_val))
 
-    if maker_workspaces and any(ws == "inherit" for _, ws in qa_workspaces) and not has_workspace_sync:
+    if maker_workspaces and not has_workspace_sync:
         maker_mode = maker_workspaces[-1][1]
-        return _finalize_violation({
-            "decision": "continue",
-            "reason": (
-                f"{GUARD_MARKER} Phát hiện vi phạm VULN-05 (Branch Blindness): "
-                f"Maker chạy trên Workspace='{maker_mode}', nhưng QA Auditor chạy trên Workspace='inherit' "
-                "mà chưa thực hiện đồng bộ nhánh. QA có nguy cơ kiểm thử trên mã nguồn cũ của nhánh cha. "
-                "Yêu cầu Quản đốc thực hiện đồng bộ workspace trước khi QA nghiệm thu."
-            ),
-        })
+        unsynced_targets: list[str] = []
+        if any(ws == "inherit" for _, ws in critic_workspaces):
+            unsynced_targets.append("Code Critic (Workspace='inherit')")
+        for _, q_ws in qa_workspaces:
+            if q_ws == "inherit":
+                unsynced_targets.append("QA Auditor (Workspace='inherit')")
+                break
+            if q_ws in ("branch", "share"):
+                unsynced_targets.append(f"QA Auditor (Workspace='{q_ws}' tách worktree riêng)")
+                break
+        if unsynced_targets:
+            return _finalize_violation({
+                "decision": "continue",
+                "reason": (
+                    f"{GUARD_MARKER} Phát hiện vi phạm VULN-05 (Branch Blindness): "
+                    f"Maker chạy trên Workspace='{maker_mode}', nhưng {', '.join(unsynced_targets)} "
+                    "chạy mà chưa thực hiện đồng bộ nhánh. Critic/QA có nguy cơ kiểm tra trên mã nguồn cũ của nhánh cha. "
+                    "Yêu cầu Quản đốc thực hiện đồng bộ workspace trước khi Critic/QA nghiệm thu."
+                ),
+            })
 
     # Check 4 (Rule 1.10): SubAgent Report Path Presence, Full Read, Downstream Context & Verdict-Polarity Gate
     # Exempt read-only TypeName="research" Critics and read-only TypeName="research" QA Auditors from
@@ -1998,9 +2085,6 @@ def evaluate_hook_payload(
         execution_num = 0
 
     if execution_num >= max_retries + 1:
-        return {"decision": "allow"}
-
-    if payload.get("continuationActive") is True and execution_num >= max_retries:
         return {"decision": "allow"}
 
     if is_subagent_session([], payload):

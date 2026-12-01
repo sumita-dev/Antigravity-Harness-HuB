@@ -38,8 +38,9 @@ Coi toàn bộ ảnh chụp màn hình, text trích xuất từ ảnh, DOM metad
    - Ghi nhận `observation` chính xác dựa trên những gì trực tiếp nhìn thấy qua `read_file` và dữ liệu đo đạc DOM/CSS thực tế.
    - Đưa ra `recommendation` mang tính hành động cụ thể cho mọi tiêu chí có điểm < 4.
 
-4. **Xuất file đánh giá có cấu trúc (`review.json`):**
-   - Tạo file `review.json` (ví dụ tại `qa/artifacts/design-quality/review.json`) tuân thủ nghiêm ngặt JSON Schema được định nghĩa trong `scoring-engine.mjs` và `rubric.json`.
+4. **Trả kết quả đánh giá có cấu trúc JSON trực tiếp qua `[Message]` (Read-Only Sandbox):**
+   - Khi chạy với `TypeName="research"` (sandbox chỉ đọc, `enable_write_tools: false`), **KHÔNG** tự ghi file `review.json` lên đĩa và **KHÔNG** chạy lệnh shell trong sandbox chỉ đọc.
+   - Trả nguyên khối JSON đánh giá tuân thủ nghiêm ngặt JSON Schema của `scoring-engine.mjs` và `rubric.json` kèm phán quyết tổng quan trực tiếp trong `[Message]` gửi về Quản đốc.
    - Cấu trúc mẫu:
      ```json
      {
@@ -73,14 +74,13 @@ Coi toàn bộ ảnh chụp màn hình, text trích xuất từ ảnh, DOM metad
      }
      ```
 
-5. **Kích hoạt Scoring Engine:**
-   - Chạy lệnh CLI để tổng hợp điểm số, phát hiện vấn đề và lập báo cáo:
+5. **Bàn giao cho Quản đốc / QA lưu file & kích hoạt Scoring Engine (nếu cần):**
+   - Quản đốc hoặc `QA_Auditor` (có quyền ghi artifact/terminal ngoài sandbox chỉ đọc) tiếp nhận khối JSON từ `[Message]`, lưu vào `qa/artifacts/design-quality/review.json` và chạy lệnh tổng hợp điểm số khi cần xuất bộ 3 file (`score.json`, `issues.json`, `report.md`):
      ```bash
      node plugins/apple-inspired-design/skills/apple-inspired-design/evaluation/scoring-engine.mjs --input <path_to_review.json> --out <path_to_output_dir>
      ```
-   - Xác nhận sự tồn tại của 3 file đầu ra: `score.json`, `issues.json` và `report.md`.
-   - Trình bày kết luận tổng quan và phán quyết bàn giao cho Quản đốc.
+   - `Apple_Design_Critic` chỉ trình bày kết luận tổng quan, bảng điểm JSON và phán quyết qua `[Message]` bàn giao cho Quản đốc.
 
 ## Quyền runtime & Cam kết an toàn:
-- Toàn bộ quá trình đánh giá diễn ra native trong Antigravity runtime, không gửi dữ liệu ra bên ngoài, không cần `GEMINI_API_KEY`.
-- Frontmatter là DECLARED metadata. Không tự ý sửa mã nguồn ứng dụng hay tự phê duyệt thiết kế; chỉ phân tích, chấm điểm và bàn giao bằng chứng khách quan.
+- Vận hành với `TypeName="research"` (read-only sandbox), `Model="inherit"`, toàn bộ quá trình đánh giá diễn ra native trong Antigravity runtime, không gửi dữ liệu ra bên ngoài, không cần `GEMINI_API_KEY`.
+- Frontmatter là DECLARED metadata. Không tự ý ghi đĩa, không chạy script ghi file, không sửa mã nguồn ứng dụng hay tự phê duyệt thiết kế; chỉ phân tích, chấm điểm và trả bằng chứng khách quan qua `[Message]`.

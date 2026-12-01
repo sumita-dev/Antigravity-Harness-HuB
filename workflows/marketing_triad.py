@@ -23,6 +23,7 @@ Conventions (per `run-workflow/SKILL.md` and `docs/marketing-workflow-guide.md`)
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Dict
 
 DOSSIER_SCHEMA: Dict[str, Any] = {
@@ -131,6 +132,13 @@ MARKETING_CRITIQUE_SCHEMA: Dict[str, Any] = {
 
 REQUIRED_COMPLIANCE_PILLARS = ("source_accuracy", "policy", "integrity", "task_quality")
 
+_HTTP_URL_RE = re.compile(r"^https?://[^\s]+$", re.IGNORECASE)
+_MKT_SCOPE_GUARD = (
+    "Scope Guard: You are a run_workflow worker, NOT the Root Orchestrator. "
+    "Execute your assigned role directly; NEVER call invoke_subagent, manage_subagents, or ask_question "
+    "(if blocked by missing requirements, return verdict='ESCALATE' or document limitations clearly)."
+)
+
 
 def _enforce_deterministic_marketing_gate(
     critique: Any,
@@ -164,33 +172,55 @@ def _enforce_deterministic_marketing_gate(
         isinstance(c, dict) and str(c.get("claim_id") or "").strip()
         for c in raw_claims
     )
-    verified_claim_ids = {
-        str(c.get("claim_id")).strip()
-        for c in (raw_claims if isinstance(raw_claims, list) else [])
-        if isinstance(c, dict) and str(c.get("claim_id") or "").strip() and c.get("verified") is True
-    }
+    verified_claims_by_id: Dict[str, Dict[str, Any]] = {}
+    for c in (raw_claims if isinstance(raw_claims, list) else []):
+        if isinstance(c, dict) and str(c.get("claim_id") or "").strip() and c.get("verified") is True:
+            verified_claims_by_id[str(c.get("claim_id")).strip()] = c
+    verified_claim_ids = set(verified_claims_by_id.keys())
 
     if check_draft_claims:
         if not isinstance(draft, dict):
             gate_issues.append("Creator draft payload is missing or invalid")
         else:
+            draft_content = str(draft.get("content") or "").strip()
             mapped_ids = draft.get("mapped_claim_ids")
             if not isinstance(mapped_ids, list):
                 gate_issues.append("Creator draft 'mapped_claim_ids' must be a list")
-            elif len(mapped_ids) == 0 and (verified_claim_ids or has_dossier_claims):
-                gate_issues.append(
-                    "Creator draft 'mapped_claim_ids' cannot be empty when dossier contains claims"
-                )
-            else:
-                unverified_mapped = [
-                    str(cid).strip()
-                    for cid in mapped_ids
-                    if str(cid).strip() not in verified_claim_ids
-                ]
-                if unverified_mapped:
+            elif len(mapped_ids) == 0:
+                if verified_claim_ids or has_dossier_claims:
                     gate_issues.append(
-                        f"Draft mapped unverified or non-existent claim_ids: {', '.join(unverified_mapped)}"
+                        "Creator draft 'mapped_claim_ids' cannot be empty when dossier contains claims"
                     )
+                elif len(draft_content) >= 50:
+                    gate_issues.append(
+                        "Creator draft with substantive content (>= 50 chars) requires at least 1 verified claim "
+                        "with a valid http(s) source_url (cannot bypass with claims=[] and mapped_claim_ids=[])"
+                    )
+            else:
+                normalized_mapped = [str(cid).strip() for cid in mapped_ids if str(cid).strip()]
+                if not normalized_mapped:
+                    gate_issues.append("Creator draft 'mapped_claim_ids' contains only blank entries")
+                else:
+                    unverified_mapped = [
+                        cid for cid in normalized_mapped if cid not in verified_claim_ids
+                    ]
+                    if unverified_mapped:
+                        gate_issues.append(
+                            f"Draft mapped unverified or non-existent claim_ids: {', '.join(unverified_mapped)}"
+                        )
+                    invalid_url_claims = [
+                        cid
+                        for cid in normalized_mapped
+                        if cid in verified_claims_by_id
+                        and not _HTTP_URL_RE.match(
+                            str(verified_claims_by_id[cid].get("source_url") or "").strip()
+                        )
+                    ]
+                    if invalid_url_claims:
+                        gate_issues.append(
+                            "Mapped verified claims must have valid http(s) source_url "
+                            f"(invalid: {', '.join(invalid_url_claims)})"
+                        )
 
     if gate_issues:
         merged_findings = list(critique.get("findings") or [])
@@ -215,54 +245,107 @@ async def run_marketing_triad(workflow_args: Dict[str, Any]) -> Dict[str, Any]:
 
     mode = str(workflow_args.get("mode") or "pipeline").strip()
     max_critique_rounds = int(workflow_args.get("max_critique_rounds", 2))
+    provided_dossier = workflow_args.get("dossier")
+    provided_previous_draft = workflow_args.get("previous_draft")
 
-    # 1. Web Researcher -> Dossier
-    phase("Web Research (Dossier)")
-    research_prompt = (
-        "# FIXED PREFIX: SYSTEM INVARIANTS & ROLE SPECIFICATION\n"
-        "Role: Web Researcher.\n"
-        "Invariants: Gather verified facts with source URLs, assign claim_ids, include units/timeframe/limitations, "
-        "and flag YPP/EDSA/Meta policy risks. Never invent sources.\n"
-        f"Mode: {mode}\n\n"
-        "# VARIABLE TASK BRIEF:\n"
-        f"Task:\n{task}"
-    )
-    dossier = await agent(
-        prompt=research_prompt,
-        schema=DOSSIER_SCHEMA,
-        role="Web Researcher",
-        type_name="self",
-        workspace="inherit",
-        model="inherit",
-    )
-    log(f"Research Dossier claims={len(dossier.get('claims', []))}")
-
-    if mode == "research-only":
-        phase("Compliance Critique (Research-Only)")
-        res_critique = await agent(
-            prompt=(
-                "# FIXED PREFIX: SYSTEM INVARIANTS & ROLE SPECIFICATION\n"
-                "Role: Compliance Critic (Research-Only Read-Only Mode).\n"
-                "Audit the research dossier across source_accuracy, policy, integrity, and task_quality. "
-                "Do NOT modify files.\n\n"
-                "# VARIABLE TASK BRIEF:\n"
-                f"Task:\n{task}\n\n"
-                f"Dossier:\n{json.dumps(dossier, ensure_ascii=False)}"
-            ),
-            schema=MARKETING_CRITIQUE_SCHEMA,
-            role="Compliance Critic (Research)",
-            type_name="research",
+    # 1. Web Researcher -> Dossier (reuse provided dossier in revision mode when supplied)
+    if mode == "revision" and isinstance(provided_dossier, dict) and provided_dossier:
+        phase("Reuse Provided Research Dossier (Revision Mode)")
+        dossier = provided_dossier
+        log(f"Reused provided Research Dossier claims={len(dossier.get('claims', []))}")
+    else:
+        phase("Web Research (Dossier)")
+        research_prompt = (
+            "# FIXED PREFIX: SYSTEM INVARIANTS & ROLE SPECIFICATION\n"
+            "Role: Web Researcher.\n"
+            f"{_MKT_SCOPE_GUARD}\n"
+            "Persona & Rubric: Follow `agents/marketing/web_researcher.md` and `rubrics/content_compliance_rubric.md`.\n"
+            "Invariants: Gather verified facts with valid http(s) source_urls, assign claim_ids, include units/timeframe/limitations, "
+            "and flag YPP/EDSA/Meta policy risks. Never invent sources.\n"
+            f"Mode: {mode}\n\n"
+            "# VARIABLE TASK BRIEF:\n"
+            f"Task:\n{task}"
+        )
+        dossier = await agent(
+            prompt=research_prompt,
+            schema=DOSSIER_SCHEMA,
+            role="Web Researcher",
+            type_name="self",
             workspace="inherit",
             model="inherit",
         )
-        res_critique = _enforce_deterministic_marketing_gate(
-            res_critique,
-            dossier,
-            None,
-            check_draft_claims=False,
-        )
+        log(f"Research Dossier claims={len(dossier.get('claims', []))}")
+
+    if mode == "research-only":
+        res_critique: Dict[str, Any] = {}
+        for round_idx in range(1, max_critique_rounds + 1):
+            phase(f"Compliance Critique (Research-Only Round {round_idx}/{max_critique_rounds})")
+            res_critique = await agent(
+                prompt=(
+                    "# FIXED PREFIX: SYSTEM INVARIANTS & ROLE SPECIFICATION\n"
+                    "Role: Compliance Critic (Research-Only Read-Only Mode).\n"
+                    f"{_MKT_SCOPE_GUARD}\n"
+                    "Persona & Rubric: Follow `agents/marketing/compliance_critic.md` and `rubrics/content_compliance_rubric.md`.\n"
+                    "Audit the research dossier across source_accuracy, policy, integrity, and task_quality. "
+                    "Do NOT modify files. If REJECT, provide non-empty actionable findings.\n\n"
+                    "# VARIABLE TASK BRIEF:\n"
+                    f"Task:\n{task}\n\n"
+                    f"Dossier:\n{json.dumps(dossier, ensure_ascii=False)}"
+                ),
+                schema=MARKETING_CRITIQUE_SCHEMA,
+                role=f"Compliance Critic (Research R{round_idx})",
+                type_name="research",
+                workspace="inherit",
+                model="inherit",
+            )
+            res_critique = _enforce_deterministic_marketing_gate(
+                res_critique,
+                dossier,
+                None,
+                check_draft_claims=False,
+            )
+            log(f"Compliance Critic (Research) R{round_idx} verdict: {res_critique.get('verdict')}")
+
+            if res_critique.get("verdict") == "APPROVE":
+                return {
+                    "final_status": "APPROVED",
+                    "mode": mode,
+                    "rounds_used": round_idx,
+                    "dossier": dossier,
+                    "critique": res_critique,
+                }
+
+            if round_idx >= max_critique_rounds or res_critique.get("verdict") == "ESCALATE":
+                return {
+                    "final_status": "ESCALATED",
+                    "mode": mode,
+                    "rounds_used": round_idx,
+                    "dossier": dossier,
+                    "critique": res_critique,
+                }
+
+            phase(f"Web Researcher Remediation (Round {round_idx})")
+            dossier_fix_prompt = (
+                "# FIXED PREFIX: SYSTEM INVARIANTS & ROLE SPECIFICATION\n"
+                "Role: Web Researcher — Remediation.\n"
+                f"{_MKT_SCOPE_GUARD}\n"
+                "Persona & Rubric: Follow `agents/marketing/web_researcher.md` and `rubrics/content_compliance_rubric.md`.\n"
+                "Fix every finding raised by Compliance Critic, verify http(s) source_urls, and return updated Dossier.\n\n"
+                "# VARIABLE TASK BRIEF:\n"
+                f"Task:\n{task}\n\n"
+                f"Previous Dossier:\n{json.dumps(dossier, ensure_ascii=False)}\n\n"
+                f"Critic Findings:\n{json.dumps(res_critique, ensure_ascii=False)}"
+            )
+            dossier = await agent(
+                prompt=dossier_fix_prompt,
+                schema=DOSSIER_SCHEMA,
+                role=f"Web Researcher (Revision R{round_idx})",
+                type_name="self",
+                workspace="inherit",
+                model="inherit",
+            )
         return {
-            "final_status": "APPROVED" if res_critique.get("verdict") == "APPROVE" else "ESCALATED",
+            "final_status": "ESCALATED",
             "mode": mode,
             "dossier": dossier,
             "critique": res_critique,
@@ -276,15 +359,26 @@ async def run_marketing_triad(workflow_args: Dict[str, Any]) -> Dict[str, Any]:
         workspace="inherit",
         model="inherit",
     )
+    prev_draft_section = ""
+    if mode == "revision" and provided_previous_draft:
+        prev_serialized = (
+            json.dumps(provided_previous_draft, ensure_ascii=False)
+            if isinstance(provided_previous_draft, (dict, list))
+            else str(provided_previous_draft)
+        )
+        prev_draft_section = f"\n\nPrevious Draft to Revise:\n{prev_serialized}"
     creator_prompt = (
         "# FIXED PREFIX: SYSTEM INVARIANTS & ROLE SPECIFICATION\n"
         "Role: Content Creator (Maker).\n"
+        f"{_MKT_SCOPE_GUARD}\n"
+        "Persona & Rubric: Follow `agents/marketing/creator.md` and `rubrics/content_compliance_rubric.md`.\n"
         "Invariants: Draft or revise content strictly grounded in the Research Dossier. "
-        "Map every factual claim to a valid claim_id from the dossier.\n"
+        "Map every factual claim to a valid verified claim_id with an http(s) source_url from the dossier.\n"
         f"Mode: {mode}\n\n"
         "# VARIABLE TASK BRIEF:\n"
         f"Task:\n{task}\n\n"
         f"Dossier:\n{json.dumps(dossier, ensure_ascii=False)}"
+        f"{prev_draft_section}"
     )
     draft = await creator(creator_prompt, schema=CREATOR_DRAFT_SCHEMA)
     log(f"Creator draft ready, mapped_claim_ids={draft.get('mapped_claim_ids', [])}")
@@ -296,6 +390,8 @@ async def run_marketing_triad(workflow_args: Dict[str, Any]) -> Dict[str, Any]:
         critic_prompt = (
             "# FIXED PREFIX: SYSTEM INVARIANTS & ROLE SPECIFICATION\n"
             "Role: Compliance Critic (Independent Read-Only Reviewer).\n"
+            f"{_MKT_SCOPE_GUARD}\n"
+            "Persona & Rubric: Follow `agents/marketing/compliance_critic.md` and `rubrics/content_compliance_rubric.md`.\n"
             "Audit the Creator draft against the Dossier across all 4 pillars: "
             "source_accuracy, policy, integrity, task_quality. Do NOT modify files. "
             "If REJECT, provide non-empty actionable findings.\n\n"
@@ -347,8 +443,11 @@ async def run_marketing_triad(workflow_args: Dict[str, Any]) -> Dict[str, Any]:
         rev_prompt = (
             "# FIXED PREFIX: SYSTEM INVARIANTS & ROLE SPECIFICATION\n"
             "Role: Content Creator (Maker) — Revision.\n"
+            f"{_MKT_SCOPE_GUARD}\n"
+            "Persona & Rubric: Follow `agents/marketing/creator.md` and `rubrics/content_compliance_rubric.md`.\n"
             "Fix every finding raised by Compliance Critic while keeping all claims grounded in the Dossier.\n\n"
             "# VARIABLE TASK BRIEF:\n"
+            f"Task:\n{task}\n\n"
             f"Dossier:\n{json.dumps(dossier, ensure_ascii=False)}\n\n"
             f"Previous Draft:\n{json.dumps(draft, ensure_ascii=False)}\n\n"
             f"Critic Findings:\n{json.dumps(critique, ensure_ascii=False)}"

@@ -14,13 +14,13 @@ Bảng này là metadata và hợp đồng prompt, không phải schema API Anti
 | `E2E_Critic` | app | E2E_REVIEW | agents/app/e2e_critic.md | Đọc kịch bản/screenshots/traces; kiểm 100% AC, không sửa file |
 | `Web_Researcher` | marketing | RESEARCH | agents/marketing/web_researcher.md | Đọc/search; ghi dossier/evidence |
 | `Creator` | marketing | CREATION | agents/marketing/creator.md | Đọc dossier; ghi draft/artifacts |
-| `Content_Critic` | marketing | CRITIQUE | agents/marketing/content_critic.md | Soi logic, angle, voice of customer, không sửa draft |
+| `Content_Critic` | marketing | CRITIQUE (tùy chọn / optional) | agents/marketing/content_critic.md | *(Optional — ngoài lõi Marketing Triad 3 vai)* Soi logic, angle, VoC; trả verdict qua `[Message]`, không sửa draft |
 | `Compliance_Critic` | marketing | AUDIT | agents/marketing/compliance_critic.md | Đọc artifacts/dossier; trả verdict & 4-pillar findings qua `[Message]`, không sửa/ghi file |
 | `Synthesizer` | cross | Sau task | agents/synthesizer.md | Chưng cất skill theo phạm vi được giao |
 
 ## Routing và ràng buộc
 
-Luôn đọc checkpoint `stage`/`next_agent` trước keyword; keyword chỉ chọn skill khi chưa có workflow hoặc bổ sung chuyên môn. App: Architect → Design Reviewer độc lập → Sếp duyệt đúng Spec SHA256 → Builder → Code Critic độc lập → QA độc lập. Marketing content: Researcher → Creator → Critic; `research-only`: Researcher → Critic. APPROVED/ESCALATED không dispatch Maker mới tự động.
+Luôn đọc checkpoint `stage`/`next_agent` trước keyword; keyword chỉ chọn skill khi chưa có workflow hoặc bổ sung chuyên môn. App: Architect → Design Reviewer độc lập → Sếp duyệt đúng Spec SHA256 → Builder → Code Critic độc lập → QA độc lập. Marketing Triad lõi (3 vai): `Web_Researcher` → `Creator` → `Compliance_Critic` (với `research-only`: `Web_Researcher` → `Compliance_Critic`; `Content_Critic` là vai trò mở rộng **tùy chọn / optional** ngoài lõi 3 vai, chỉ gọi thêm khi cần thẩm định riêng angle/VoC trước `Compliance_Critic`). APPROVED/ESCALATED không dispatch Maker mới tự động.
 
 REJECT lần đầu quay Maker của pha; REJECT thứ hai trong cùng pha chuyển ESCALATED ngay. Counters design/code của app và audit marketing tồn tại qua restart/resubmit/revise; không tạo task ID mới để bỏ gate.
 

@@ -344,7 +344,7 @@ def test_check_2_allows_complete_tier1_tier2_and_marketing_triads_with_kill_all(
             {
                 "type": "PLANNER_RESPONSE",
                 "content": "",
-                "tool_calls": [{"name": "invoke_subagent", "args": {"TypeName": "self", "Role": "QA Auditor"}}],
+                "tool_calls": [{"name": "invoke_subagent", "args": {"TypeName": "self", "Role": "QA Auditor", "Model": "flash"}}],
             },
             {"type": "GENERIC", "status": "DONE", "content": "QA passed."},
             {
@@ -376,7 +376,7 @@ def test_check_2_allows_complete_tier1_tier2_and_marketing_triads_with_kill_all(
             {
                 "type": "PLANNER_RESPONSE",
                 "content": "",
-                "tool_calls": [{"name": "invoke_subagent", "args": {"TypeName": "self", "Role": "QA Auditor"}}],
+                "tool_calls": [{"name": "invoke_subagent", "args": {"TypeName": "self", "Role": "QA Auditor", "Model": "flash"}}],
             },
             {"type": "GENERIC", "status": "DONE", "content": "QA done."},
             {

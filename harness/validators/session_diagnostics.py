@@ -19,13 +19,29 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Union
 
 
-# Danh sách từ khoá nhận diện vai trò kiểm thử/audit tất định cần dùng model nhẹ (Rule 1.11)
+# Danh sách từ khoá nhận diện vai trò kiểm thử/audit tất định cần dùng model nhẹ (GEMINI.md Rule 1.9)
 LIGHTWEIGHT_ROLES_KEYWORDS = (
     "qa",
     "auditor",
     "checker",
     "inspector",
 )
+
+# Các vai trò Critic/Compliance phản biện sâu được phép dùng Model='inherit' (GEMINI.md Rule 1.9)
+DEEP_REVIEWER_EXCLUSION_KEYWORDS = (
+    "compliance",
+    "critic",
+    "design reviewer",
+    "security auditor",
+)
+
+# Ngưỡng Session Rollover đồng bộ GEMINI.md Rule 1.11
+SESSION_YELLOW_TURNS = 35
+SESSION_RED_TURNS = 40
+SESSION_YELLOW_TOKENS = 350_000
+SESSION_RED_TOKENS = 550_000
+SESSION_YELLOW_BYTES = 600 * 1024
+SESSION_RED_BYTES = 1000 * 1024
 
 
 def _clean_arg_val(val: Any) -> Any:
@@ -139,8 +155,8 @@ def detect_polling_loops(records: Sequence[dict]) -> list[dict]:
 def detect_model_inheritance_waste(records: Sequence[dict]) -> list[dict]:
     """Quét các lệnh invoke_subagent dùng Model='inherit' cho QA Auditor / Checker nhẹ.
 
-    Nguyên tắc Antigravity (Rule 1.11): Các vai trò kiểm thử tất định (QA Auditor, Checker)
-    bắt buộc dùng model flash hoặc flash_lite để tiết kiệm token; Critic phân tích sâu
+    Nguyên tắc Antigravity (GEMINI.md Rule 1.9): Các vai trò kiểm thử tất định (QA Auditor, Checker)
+    bắt buộc dùng model flash hoặc flash_lite để tiết kiệm token; Critic/Compliance Auditor phân tích sâu
     được phép dùng Model='inherit' để ngang tầm Maker.
     """
     violations: list[dict] = []
@@ -175,8 +191,13 @@ def detect_model_inheritance_waste(records: Sequence[dict]) -> list[dict]:
                     model = str(_clean_arg_val(sub.get("Model", "inherit"))).lower()
 
                     target_text = f"{role} {type_name}".lower()
-                    is_lightweight_role = any(
-                        kw in target_text for kw in LIGHTWEIGHT_ROLES_KEYWORDS
+                    is_deep_reviewer = (
+                        any(ex in target_text for ex in DEEP_REVIEWER_EXCLUSION_KEYWORDS)
+                        and "qa" not in target_text
+                    )
+                    is_lightweight_role = (
+                        not is_deep_reviewer
+                        and any(kw in target_text for kw in LIGHTWEIGHT_ROLES_KEYWORDS)
                     )
 
                     # Model mặc định là inherit nếu không chỉ định hoặc gán explicit 'inherit'
@@ -190,7 +211,7 @@ def detect_model_inheritance_waste(records: Sequence[dict]) -> list[dict]:
                                 "model": model or "inherit",
                                 "message": (
                                     f"Subagent vai trò kiểm định '{role or type_name}' tại bước {step_idx} "
-                                    f"sử dụng Model='{model or 'inherit'}' thay vì phân tầng 'flash'/'flash_lite'."
+                                    f"sử dụng Model='{model or 'inherit'}' thay vì phân tầng 'flash'/'flash_lite' (GEMINI.md Rule 1.9)."
                                 ),
                             }
                         )
@@ -213,7 +234,7 @@ def _normalize_file_path(path_str: str) -> str:
 def detect_view_file_redundancy(
     records: Sequence[dict], threshold: int = 3
 ) -> list[dict]:
-    """Phát hiện các tệp tin bị view_file lặp lại nhiều lần vượt ngưỡng."""
+    """Phát hiện các tệp tin bị read_file hoặc view_file lặp lại nhiều lần vượt ngưỡng."""
     violations: list[dict] = []
     file_views: dict[str, list[int]] = {}
 
@@ -223,10 +244,11 @@ def detect_view_file_redundancy(
 
         for tc in tool_calls:
             name = tc.get("name", "").lower()
-            if "view_file" in name:
+            if "view_file" in name or "read_file" in name:
                 args = tc.get("args", {})
                 file_path = (
-                    args.get("AbsolutePath")
+                    args.get("Path")
+                    or args.get("AbsolutePath")
                     or args.get("TargetFile")
                     or args.get("path")
                     or args.get("file")
@@ -298,9 +320,9 @@ def calculate_context_growth(records: Sequence[dict]) -> dict:
         first_half_avg = sum(step_tokens[:mid]) / mid
         second_half_avg = sum(step_tokens[mid:]) / (total_steps - mid)
         growth_ratio = (second_half_avg / first_half_avg) if first_half_avg > 0 else 1.0
-        if growth_ratio > 2.5 or estimated_total_tokens > 200000:
+        if growth_ratio > 2.5 or estimated_total_tokens >= SESSION_RED_TOKENS:
             trend = "CRITICAL"
-        elif growth_ratio > 1.5 or estimated_total_tokens > 100000:
+        elif growth_ratio > 1.5 or estimated_total_tokens > SESSION_YELLOW_TOKENS:
             trend = "RAPID"
         elif growth_ratio > 1.1:
             trend = "MODERATE"
@@ -424,6 +446,17 @@ def diagnose_session(
 
     total_steps = growth.get("total_steps", len(records))
     estimated_tokens = growth.get("estimated_total_tokens", 0)
+    user_turns = sum(
+        1
+        for rec in records
+        if isinstance(rec, dict)
+        and (
+            str(rec.get("source") or "").upper() == "USER_EXPLICIT"
+            or str(rec.get("type") or "").upper() == "USER_INPUT"
+            or str(rec.get("role") or "").lower() == "user"
+        )
+    )
+    effective_turns = user_turns if user_turns > 0 else total_steps
 
     # Xác định recommendations
     recommendations: list[str] = []
@@ -433,22 +466,34 @@ def diagnose_session(
         )
     if model_waste_violations:
         recommendations.append(
-            "Ép phân tầng Model tường minh: Cấm dùng Model='inherit' cho QA Auditor/Checker nhẹ, chuyển sang 'flash' hoặc 'flash_lite'."
+            "Ép phân tầng Model tường minh (GEMINI.md Rule 1.9): Cấm dùng Model='inherit' cho QA Auditor/Checker nhẹ, chuyển sang 'flash' hoặc 'flash_lite'."
         )
     if redundancy_violations:
         recommendations.append(
             f"Giảm đọc file lặp (>= {view_threshold} lần): Cache thông tin vào bộ nhớ phiên hoặc tóm tắt vào artifact."
         )
-    if total_steps >= 40 or estimated_tokens >= 150000 or growth.get("growth_trend") == "CRITICAL":
+    if (
+        effective_turns > SESSION_RED_TURNS
+        or estimated_tokens >= SESSION_RED_TOKENS
+        or growth.get("growth_trend") == "CRITICAL"
+    ):
         recommendations.append(
-            "Kích hoạt Session Rollover Gate: Phiên vượt ngưỡng an toàn (40 turns / 150k tokens), đúc kết _session-handoff.md và mở phiên mới."
+            f"Kích hoạt Session Rollover Gate (GEMINI.md Rule 1.11): Phiên vượt trần RED (>{SESSION_RED_TURNS} turns / >={SESSION_RED_TOKENS:,} tokens), đúc kết _session-handoff.md và chạy /compact."
+        )
+    elif effective_turns > SESSION_YELLOW_TURNS or estimated_tokens > SESSION_YELLOW_TOKENS:
+        recommendations.append(
+            f"Cảnh báo sớm Session Health YELLOW (GEMINI.md Rule 1.11): Phiên vượt ngưỡng >{SESSION_YELLOW_TURNS} turns / >{SESSION_YELLOW_TOKENS:,} tokens, khuyến nghị /compact."
         )
 
     # Phán quyết (verdict)
     has_critical_polling = any(v.get("consecutive_count", 0) >= 3 for v in polling_violations)
     has_heavy_model_waste = len(model_waste_violations) >= 3
     has_heavy_redundancy = any(v.get("count", 0) >= 5 for v in redundancy_violations)
-    is_excessive_growth = growth.get("growth_trend") == "CRITICAL" or total_steps >= 50
+    is_excessive_growth = (
+        growth.get("growth_trend") == "CRITICAL"
+        or effective_turns > SESSION_RED_TURNS
+        or estimated_tokens >= SESSION_RED_TOKENS
+    )
 
     if (
         has_critical_polling
@@ -457,7 +502,13 @@ def diagnose_session(
         or is_excessive_growth
     ):
         verdict = "EXCESSIVE_WASTE"
-    elif polling_violations or model_waste_violations or redundancy_violations or total_steps >= 40:
+    elif (
+        polling_violations
+        or model_waste_violations
+        or redundancy_violations
+        or effective_turns > SESSION_YELLOW_TURNS
+        or estimated_tokens > SESSION_YELLOW_TOKENS
+    ):
         verdict = "WARNING"
     else:
         verdict = "CLEAN"

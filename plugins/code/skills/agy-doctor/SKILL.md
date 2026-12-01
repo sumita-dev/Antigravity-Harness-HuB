@@ -46,7 +46,7 @@ flowchart TD
 
 ### Trụ Cột 2: Khung Harness & Triad Protocol (Cơ Chế Bộ Ba & Trần Quy Chuẩn)
 1. **Trần Ngân Sách Quy Chuẩn Rules:**
-   - `GEMINI.md`: Khóa cứng trần ngân sách `<= 24KB` (24,576 bytes).
+   - `GEMINI.md`: Khóa cứng trần ngân sách `<= 24,000 bytes`.
    - `configs/global_gemini.md` (nếu có): Khóa cứng trần ngân sách `<= 8KB` (8,192 bytes).
 2. **Cầu Dao Ngắt Mạch Bộ Ba Tác Tử (Decoupled Circuit Breakers):**
    - Xác thực cấu hình `critic_rounds <= 2`, `qa_rounds <= 2`, `total_cycles <= 3`.
@@ -63,10 +63,10 @@ flowchart TD
 1. **Đo Đạc Phiên Làm Việc Thực Tế:**
    - Tự động nhận diện file transcript hoạt động (`transcript.jsonl`) trong thư mục `.system_generated/logs/` hoặc môi trường.
    - Đo tổng số byte và số lượt tương tác (user turns & steps).
-2. **Phân Vùng Ngưỡng Cảnh Báo (Telemetry Levels):**
-   - **🟢 GREEN (Tối ưu):** Dung lượng `<= 200KB` và `<= 35 turns`. Trạng thái an toàn tuyệt đối.
-   - **🟡 YELLOW (Cảnh báo sớm):** Dung lượng `> 200KB` hoặc `> 35 turns`. Khuyến nghị Sếp gõ `/compact` hoặc chuẩn bị kết thúc phiên.
-   - **🔴 RED (Ngắt mạch bắt buộc):** Dung lượng `> 250KB` hoặc `> 40 turns`. Nguy cơ suy giảm trí nhớ nghiêm trọng, kích hoạt Session Rollover tự động.
+2. **Phân Vùng Ngưỡng Cảnh Báo (Telemetry Levels — đồng bộ `GEMINI.md` Điều 1.11):**
+   - **🟢 GREEN (Tối ưu):** `<= 35 turns`, `<= 350,000 tokens` và `<= 600 KB` (fallback). Trạng thái an toàn tuyệt đối.
+   - **🟡 YELLOW (Cảnh báo sớm):** `> 35 turns` hoặc `> 350,000 tokens` hoặc `> 600 KB`. Khuyến nghị Sếp gõ `/compact` hoặc chuẩn bị kết thúc phiên.
+   - **🔴 RED (Ngắt mạch bắt buộc):** `> 40 turns` hoặc `>= 550,000 tokens` hoặc `>= 1,000 KB` (~1 MB). Nguy cơ suy giảm trí nhớ nghiêm trọng, kích hoạt Session Rollover (`_session-handoff.md`) và gõ `/compact`.
 
 ### Trụ Cột 4: Vệ Sinh Tiến Trình & Git (Process & Storage Hygiene)
 1. **Phát Hiện File Khóa Mồ Côi (Stuck Git/Brain Locks):**
@@ -83,7 +83,7 @@ flowchart TD
 1. **Nhận Diện Cấu Hình Vault:**
    - Kiểm tra biến môi trường `$env:OBSIDIAN_VAULT_PATH` hoặc đường dẫn dự phòng `~/Obsidian`.
 2. **Kiểm Tra Cấu Trúc Tri Thức Chuẩn:**
-   - Xác thực các thư mục và tập tin cốt lõi: `wiki/`, `wiki/index.md`, `wiki/log.md`, `wiki/_session-handoff.md`, `memory/`.
+   - Xác thực các thư mục và tập tin cốt lõi: `wiki/`, `wiki/index.md`, `wiki/log.md`, `wiki/projects/<ten-du-an>/_session-handoff.md`, `memory/`.
 3. **Độ Sẵn Sàng Của Giao Thức Đồng Bộ (Session Handoff):**
    - Đảm bảo cơ chế cắt phiên và lưu trữ tri thức lâu dài luôn sẵn sàng hoạt động khi chạm ngưỡng RED.
 

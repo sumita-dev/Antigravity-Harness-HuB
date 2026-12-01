@@ -116,7 +116,6 @@ def _has_ast_assertion(fn_node: ast.FunctionDef | ast.AsyncFunctionDef) -> bool:
 
 def _verify_critique_test_assertions(report: str, project_root: str | Path | None) -> None:
     candidates = re.findall(r"\b(test_[a-zA-Z0-9_]+)\b", report)
-    generic_placeholders = {"test_assertion", "test_assertions"}
     test_funcs = [fn for fn in dict.fromkeys(candidates)]
     if not test_funcs:
         return
@@ -153,8 +152,6 @@ def _verify_critique_test_assertions(report: str, project_root: str | Path | Non
 
     for fn in test_funcs:
         if fn in valid_test_functions:
-            continue
-        if fn.lower() in generic_placeholders:
             continue
         raise WorkflowError(f"Critique report references non-existent or empty test function: {fn}")
 
@@ -736,6 +733,53 @@ class AppWorkflowStore:
             state["stage"] = "IMPLEMENTATION"
             return self._save(path, state, "sign-off", "human")
 
+    def _verified_passing_execution_logs(
+        self,
+        state: dict,
+        *,
+        manifest_sha256: str | None = None,
+    ) -> list[dict] | None:
+        """Collect only verified exit_code == 0 execution receipts matching the active manifest_sha256."""
+        runs = state.get("execution_runs")
+        if not isinstance(runs, dict) or not runs:
+            return None
+        expected_manifest = (
+            manifest_sha256 if manifest_sha256 is not None else state.get("manifest_sha256")
+        )
+        expected_spec = state.get("spec_sha256")
+        passing: list[dict] = []
+        evidence_root = self.root.parent / "execution_evidence"
+        for rid, run in runs.items():
+            if not isinstance(run, dict):
+                continue
+            if run.get("verified") is False:
+                continue
+            if expected_manifest and run.get("manifest_sha256") != expected_manifest:
+                continue
+            if expected_spec and run.get("spec_sha256") and run.get("spec_sha256") != expected_spec:
+                continue
+            ec = run.get("exit_code")
+            if ec is not None:
+                if isinstance(ec, int) and not isinstance(ec, bool) and ec == 0 and run.get("status") != "FAIL":
+                    passing.append({"receipt_id": rid, "command_id": run.get("command_id"), "exit_code": 0})
+                continue
+            # Legacy state entry without cached exit_code: verify physical receipt on disk
+            receipt_file = evidence_root / str(rid) / "receipt.json"
+            if receipt_file.is_file():
+                try:
+                    rec = json.loads(receipt_file.read_text(encoding="utf-8", errors="replace"))
+                    if (
+                        isinstance(rec, dict)
+                        and rec.get("exit_code") == 0
+                        and rec.get("status") == "PASS"
+                        and not rec.get("timed_out")
+                        and (not expected_manifest or rec.get("manifest_sha256") == expected_manifest)
+                    ):
+                        passing.append({"receipt_id": rid, "command_id": run.get("command_id"), "exit_code": 0})
+                except Exception:
+                    continue
+        return passing if passing else None
+
     def submit_implementation(self, task_id, actor, report, execution_logs=None):
         actor = _text(actor, "actor")
         if isinstance(report, dict):
@@ -762,10 +806,11 @@ class AppWorkflowStore:
                 for rel_path, orig_hash in approved_tests.items():
                     if current_test_entries.get(rel_path) != orig_hash:
                         raise WorkflowError("Unauthorized test tampering detected: Maker cannot modify approved acceptance tests")
+            manifest, digest = self._manifest(state)
             effective_logs = (
                 execution_logs
                 if execution_logs is not None
-                else (list(state.get("execution_runs", {}).values()) or [{"exit_code": 0, "command": "pytest"}])
+                else self._verified_passing_execution_logs(state, manifest_sha256=digest)
             )
             h_audit = self.audit_handoff_text(
                 report,
@@ -774,7 +819,6 @@ class AppWorkflowStore:
             )
             if h_audit["verdict"] == "REJECT":
                 raise WorkflowError(f"Anti-Hallucination Guard rejected implementation report: {'; '.join(h_audit['violations'])}")
-            manifest, digest = self._manifest(state)
             self._clear_downstream(state)
             state.update(manifest=manifest, manifest_sha256=digest, implementation_report=report, hallucination_audit=h_audit, stage="AUDIT" if state["spec"].get("fast_track") else "CRITIQUE", evidence=[])
             state["actors"]["builder"] = actor
@@ -890,7 +934,19 @@ class AppWorkflowStore:
             from harness.execution_evidence import ExecutionEvidenceStore
             receipt = ExecutionEvidenceStore(self.root.parent / "execution_evidence").run(task_id=task_id, actor=actor, spec_sha256=state["spec_sha256"], manifest_sha256=state["manifest_sha256"], argv=contract["argv"], cwd=str((Path(state["project_root"]) / contract["cwd"]).resolve()), ac_ids=contract["ac_ids"], timeout=contract.get("timeout", 60), command_id=command_id, report=contract.get("report"), browser=contract.get("browser"))
             self._current_review(state)
-            state.setdefault("execution_runs", {})[receipt["receipt_id"]] = dict(actor=actor, command_id=command_id, spec_sha256=state["spec_sha256"], manifest_sha256=state["manifest_sha256"])
+            state.setdefault("execution_runs", {})[receipt["receipt_id"]] = dict(
+                actor=actor,
+                command_id=command_id,
+                spec_sha256=state["spec_sha256"],
+                manifest_sha256=state["manifest_sha256"],
+                exit_code=receipt.get("exit_code"),
+                status=receipt.get("status"),
+                verified=bool(
+                    receipt.get("status") == "PASS"
+                    and receipt.get("exit_code") == 0
+                    and not receipt.get("timed_out")
+                ),
+            )
             saved = self._save(path, state, "execute", actor)
             return dict(saved, execution_receipt=receipt)
 
@@ -1047,11 +1103,11 @@ class AppWorkflowStore:
             if actor in {state["actors"].get("builder"), state["actors"].get("architect")}:
                 raise WorkflowError("Maker and Checker actor must differ")
             evidence_map, pending, statuses = {}, set(), {}
-            has_exec = bool(state.get("execution_runs") or payload.get("commands"))
+            verified_exec_logs = self._verified_passing_execution_logs(state)
             h_audit = self.audit_handoff_text(
                 payload.get("report", ""),
                 base_dir=Path(state["project_root"]),
-                execution_logs=[{"exit_code": 0}] if has_exec else None,
+                execution_logs=verified_exec_logs,
             )
             if verdict in {"APPROVE", "PARTIAL_APPROVE"} and h_audit["verdict"] == "REJECT":
                 verdict = "REJECT"

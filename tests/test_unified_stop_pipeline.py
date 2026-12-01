@@ -222,7 +222,7 @@ def test_unified_pipeline_aggregates_multiple_gate_violations_in_single_response
 def test_unified_pipeline_logs_gate_warnings_to_stderr_on_exception(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Failsafe gate exceptions emit a concise warning to stderr without crashing the hook."""
+    """P0-5: Non-blocking harvest failsafe warns; blocking gate exceptions fail-closed with warning until max_retries."""
     from scripts import auto_harvest_global, enforce_anti_hallucination_hook
 
     t = _write_transcript(
@@ -250,8 +250,22 @@ def test_unified_pipeline_logs_gate_warnings_to_stderr_on_exception(
             "terminationReason": "NO_TOOL_CALL",
         }
     )
-    assert res == {"decision": "allow"}
+    assert res["decision"] == "continue"
+    assert "[UNIFIED-STOP-PIPELINE-ERROR]" in res["reason"]
+    assert "gate failed" in res["reason"]
     captured = capsys.readouterr()
     assert "[unified_stop_pipeline] gate warning: harvest failed" in captured.err
     assert "[unified_stop_pipeline] gate warning: gate failed" in captured.err
+
+    # Once executionNum reaches max_retries, circuit breaker allows closure so it never wedges infinitely
+    res_max = run_unified_stop_pipeline(
+        {
+            "conversationId": "conv-warn",
+            "transcriptPath": str(t),
+            "workspacePaths": [str(tmp_path)],
+            "terminationReason": "NO_TOOL_CALL",
+            "executionNum": 2,
+        }
+    )
+    assert res_max == {"decision": "allow"}
 

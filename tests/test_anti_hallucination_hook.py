@@ -22,9 +22,17 @@ HOOK_SCRIPT = REPO_ROOT / "scripts" / "enforce_anti_hallucination_hook.py"
 
 
 def _write_transcript(path: Path, steps: list[dict[str, Any]]) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
     lines = [json.dumps(s, ensure_ascii=False) for s in steps]
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return path
+
+
+def _write_brain_transcript(brain_dir: Path, conv_id: str, steps: list[dict[str, Any]]) -> Path:
+    return _write_transcript(
+        brain_dir / conv_id / ".system_generated" / "logs" / "transcript.jsonl",
+        steps,
+    )
 
 
 def _run_hook_cli(payload: dict[str, Any]) -> dict[str, Any]:
@@ -235,6 +243,7 @@ def test_app_workflow_handoff_anti_hallucination_enforcement(tmp_path: Path) -> 
     project = tmp_path / "app"
     project.mkdir()
     (project / "main.py").write_text("print('ok')\n", encoding="utf-8")
+    (project / "test_main.py").write_text("def test_main_ac1():\n    assert True\n", encoding="utf-8")
 
     store = AppWorkflowStore(tmp_path / "brain")
     store.create("task-ahg", "Verify anti-hallucination gate in workflow", project)
@@ -277,7 +286,7 @@ def test_app_workflow_handoff_anti_hallucination_enforcement(tmp_path: Path) -> 
             "critic-1",
             state["spec_sha256"],
             state["manifest_sha256"],
-            "Giả thuyết của anh hoàn toàn đúng, code chuẩn. AC1 mapped to test_assertion.",
+            "Giả thuyết của anh hoàn toàn đúng, code chuẩn. AC1 mapped to test_main_ac1.",
         )
 
     # 4. Clean code review succeeds
@@ -287,7 +296,7 @@ def test_app_workflow_handoff_anti_hallucination_enforcement(tmp_path: Path) -> 
         "critic-1",
         state["spec_sha256"],
         state["manifest_sha256"],
-        "Đã đối soát AST và contracts đầy đủ. AC1 mapped to test_assertion.",
+        "Đã đối soát AST và contracts đầy đủ. AC1 mapped to test_main_ac1.",
     )
     assert state["code_review"]["hallucination_audit"]["verdict"] == "APPROVE"
 
@@ -326,9 +335,35 @@ def test_benign_git_status_does_not_spoof_test_completion_claim(tmp_path: Path) 
 
 
 def test_qa_subagent_wakeup_message_satisfies_completion_claim(tmp_path: Path) -> None:
-    """Root Orchestrator reporting green pytest after QA SubAgent wakeup evidence is allowed."""
-    transcript = _write_transcript(
-        tmp_path / "t_qa_wakeup.jsonl",
+    """Root Orchestrator reporting green pytest after QA SubAgent wakeup backed by real SubAgent transcript is allowed."""
+    brain_dir = tmp_path / "brain"
+    _write_brain_transcript(
+        brain_dir,
+        "qa-sub-01",
+        [
+            {"type": "SYSTEM_MESSAGE", "source": "SYSTEM", "content": "[Message] sender=conv-qa-wakeup content=Run pytest"},
+            {
+                "type": "PLANNER_RESPONSE",
+                "content": "",
+                "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest -q"}}],
+            },
+            {
+                "type": "GENERIC",
+                "status": "DONE",
+                "content": "Command exited with code 0.\n42 passed in 0.8s",
+            },
+            {
+                "type": "PLANNER_RESPONSE",
+                "content": "Done.",
+                "tool_calls": [
+                    {"name": "send_message", "args": {"Recipient": "conv-qa-wakeup", "Message": "QA_VERDICT: PASS | 42 passed"}}
+                ],
+            },
+        ],
+    )
+    transcript = _write_brain_transcript(
+        brain_dir,
+        "conv-qa-wakeup",
         [
             {"type": "USER_INPUT", "source": "USER_EXPLICIT", "content": "Kiểm thử hệ thống"},
             {
@@ -483,9 +518,31 @@ def test_static_tasks_with_no_negative_claims_pass_cleanly(tmp_path: Path) -> No
 
 
 def test_routing_claim_with_lean_evidence_tuple_allows_stop(tmp_path: Path) -> None:
-    """Negative routing claim with SubAgent-delivered Lean Evidence Tuple returns allow; self-forged without execution is blocked."""
-    transcript = _write_transcript(
-        tmp_path / "t_evidence_tuple.jsonl",
+    """Negative routing claim with SubAgent-delivered Lean Evidence Tuple backed by real curl probe returns allow; self-forged or unbacked subagent prose is blocked."""
+    brain_dir = tmp_path / "brain"
+    _write_brain_transcript(
+        brain_dir,
+        "qa-subagent",
+        [
+            {"type": "SYSTEM_MESSAGE", "source": "SYSTEM", "content": "[Message] sender=conv-evidence-tuple content=Probe auth endpoint"},
+            {
+                "type": "PLANNER_RESPONSE",
+                "content": "",
+                "tool_calls": [
+                    {"name": "run_command", "args": {"CommandLine": "curl -I https://example.com/api/v1/auth"}}
+                ],
+            },
+            {
+                "type": "GENERIC",
+                "status": "DONE",
+                "content": "HTTP/1.1 302 Found\nLocation: https://example.com/\nCommand exited with code 0",
+            },
+            {"type": "PLANNER_RESPONSE", "content": "Done."},
+        ],
+    )
+    transcript = _write_brain_transcript(
+        brain_dir,
+        "conv-evidence-tuple",
         [
             {
                 "type": "USER_INPUT",
@@ -549,8 +606,30 @@ def test_routing_claim_with_lean_evidence_tuple_allows_stop(tmp_path: Path) -> N
 
 def test_routing_claim_with_table_evidence_tuple_allows_stop(tmp_path: Path) -> None:
     """Negative routing claim with SubAgent/CLI-backed table Lean Evidence Tuple returns allow."""
-    transcript = _write_transcript(
-        tmp_path / "t_evidence_table_tuple.jsonl",
+    brain_dir = tmp_path / "brain_table"
+    _write_brain_transcript(
+        brain_dir,
+        "qa-subagent-table",
+        [
+            {"type": "SYSTEM_MESSAGE", "source": "SYSTEM", "content": "[Message] sender=conv-table-evidence-tuple content=Probe admin"},
+            {
+                "type": "PLANNER_RESPONSE",
+                "content": "",
+                "tool_calls": [
+                    {"name": "run_command", "args": {"CommandLine": "Invoke-WebRequest -Uri https://example.com/admin"}}
+                ],
+            },
+            {
+                "type": "GENERIC",
+                "status": "DONE",
+                "content": "HTTP 404 Not Found\nCommand exited with code 0",
+            },
+            {"type": "PLANNER_RESPONSE", "content": "Done."},
+        ],
+    )
+    transcript = _write_brain_transcript(
+        brain_dir,
+        "conv-table-evidence-tuple",
         [
             {
                 "type": "USER_INPUT",
@@ -561,7 +640,7 @@ def test_routing_claim_with_table_evidence_tuple_allows_stop(tmp_path: Path) -> 
                 "type": "SYSTEM_MESSAGE",
                 "source": "SYSTEM",
                 "content": (
-                    "[Message] sender=qa-subagent content=### [EVIDENCE TUPLE]\n"
+                    "[Message] sender=qa-subagent-table content=### [EVIDENCE TUPLE]\n"
                     "| Target URL | Probe Command | Raw Status Code |\n"
                     "| :--- | :--- | :--- |\n"
                     "| https://example.com/admin | `Invoke-WebRequest -Uri https://example.com/admin` | HTTP 404 Not Found |\n"
@@ -590,16 +669,32 @@ def test_routing_claim_with_table_evidence_tuple_allows_stop(tmp_path: Path) -> 
 
 
 def test_gap3_subagent_verification_runner_expansion_and_speculative_filter(tmp_path: Path) -> None:
-    """GAP-3 (DR-05, DR-06): Verification runner expansion supports run_pytest_windows.py, cargo test, etc. and filters speculative language."""
-    # 1. SubAgent wakeup reporting run_pytest_windows.py with exit code 0 is recognized as valid verification evidence
-    t_valid_subagent = _write_transcript(
-        tmp_path / "t_subagent_run_pytest_windows.jsonl",
+    """GAP-3 (DR-05, DR-06): Verification runner expansion supports run_pytest_windows.py, cargo test, etc. with verified SubAgent transcripts and filters speculative language."""
+    brain_dir = tmp_path / "brain_gap3"
+
+    # 1. SubAgent wakeup reporting run_pytest_windows.py with exit code 0 backed by real SubAgent transcript
+    _write_brain_transcript(
+        brain_dir,
+        "conv-qa-win",
+        [
+            {"type": "SYSTEM_MESSAGE", "source": "SYSTEM", "content": "[Message] sender=conv-subagent-valid content=Run tests"},
+            {
+                "type": "PLANNER_RESPONSE",
+                "content": "",
+                "tool_calls": [{"name": "run_command", "args": {"CommandLine": "py -3.12 scripts/run_pytest_windows.py -q"}}],
+            },
+            {"type": "GENERIC", "status": "DONE", "content": "Command exited with code 0.\n50 passed in 10s."},
+        ],
+    )
+    t_valid_subagent = _write_brain_transcript(
+        brain_dir,
+        "conv-subagent-valid",
         [
             {"type": "USER_INPUT", "source": "USER_EXPLICIT", "content": "Chạy kiểm thử hệ thống"},
             {
                 "type": "SYSTEM_MESSAGE",
                 "source": "SYSTEM",
-                "content": "[Message] sender=conv-qa content=Ran py -3.12 scripts/run_pytest_windows.py. Command exited with code 0. 50 passed in 10s.",
+                "content": "[Message] sender=conv-qa-win content=Ran py -3.12 scripts/run_pytest_windows.py. Command exited with code 0. 50 passed in 10s.",
             },
             {
                 "type": "PLANNER_RESPONSE",
@@ -616,15 +711,29 @@ def test_gap3_subagent_verification_runner_expansion_and_speculative_filter(tmp_
     assert evaluate_hook_payload(payload_valid) == {"decision": "allow"}
     assert _run_hook_cli(payload_valid) == {"decision": "allow"}
 
-    # 2. SubAgent wakeup reporting cargo test with exit code 0 is recognized
-    t_cargo = _write_transcript(
-        tmp_path / "t_subagent_cargo.jsonl",
+    # 2. SubAgent wakeup reporting cargo test with exit code 0 backed by real SubAgent transcript
+    _write_brain_transcript(
+        brain_dir,
+        "conv-qa-cargo",
+        [
+            {"type": "SYSTEM_MESSAGE", "source": "SYSTEM", "content": "[Message] sender=conv-subagent-cargo content=Run cargo test"},
+            {
+                "type": "PLANNER_RESPONSE",
+                "content": "",
+                "tool_calls": [{"name": "run_command", "args": {"CommandLine": "cargo test"}}],
+            },
+            {"type": "GENERIC", "status": "DONE", "content": "Command exited with code 0.\n12 passed."},
+        ],
+    )
+    t_cargo = _write_brain_transcript(
+        brain_dir,
+        "conv-subagent-cargo",
         [
             {"type": "USER_INPUT", "source": "USER_EXPLICIT", "content": "Build Rust module"},
             {
                 "type": "SYSTEM_MESSAGE",
                 "source": "SYSTEM",
-                "content": "[Message] sender=conv-qa content=Ran cargo test. Command exited with code 0. 12 passed.",
+                "content": "[Message] sender=conv-qa-cargo content=Ran cargo test. Command exited with code 0. 12 passed.",
             },
             {
                 "type": "PLANNER_RESPONSE",
@@ -642,14 +751,28 @@ def test_gap3_subagent_verification_runner_expansion_and_speculative_filter(tmp_
     assert _run_hook_cli(payload_cargo) == {"decision": "allow"}
 
     # 3. SubAgent wakeup with speculative language (e.g. "chắc là 10 passed") is rejected from verification evidence
-    t_speculative = _write_transcript(
-        tmp_path / "t_subagent_speculative.jsonl",
+    _write_brain_transcript(
+        brain_dir,
+        "conv-qa-spec",
+        [
+            {"type": "SYSTEM_MESSAGE", "source": "SYSTEM", "content": "[Message] sender=conv-subagent-speculative content=Run pytest"},
+            {
+                "type": "PLANNER_RESPONSE",
+                "content": "",
+                "tool_calls": [{"name": "run_command", "args": {"CommandLine": "pytest -q"}}],
+            },
+            {"type": "GENERIC", "status": "DONE", "content": "Command exited with code 0.\n10 passed."},
+        ],
+    )
+    t_speculative = _write_brain_transcript(
+        brain_dir,
+        "conv-subagent-speculative",
         [
             {"type": "USER_INPUT", "source": "USER_EXPLICIT", "content": "Kiểm tra tính năng"},
             {
                 "type": "SYSTEM_MESSAGE",
                 "source": "SYSTEM",
-                "content": "[Message] sender=conv-qa content=Ran pytest. chắc là 10 passed.",
+                "content": "[Message] sender=conv-qa-spec content=Ran pytest. chắc là 10 passed.",
             },
             {
                 "type": "PLANNER_RESPONSE",
@@ -663,21 +786,20 @@ def test_gap3_subagent_verification_runner_expansion_and_speculative_filter(tmp_
         "workspacePaths": [str(REPO_ROOT)],
         "terminationReason": "NO_TOOL_CALL",
     }
-    # Since the subagent message was speculative ("chắc là"), it was excluded from verification evidence.
-    # The planner's claim of "test đã pass" is ungrounded -> Hook returns continue.
     res_spec = evaluate_hook_payload(payload_spec)
     assert res_spec["decision"] == "continue"
     assert GUARD_MARKER in res_spec["reason"]
 
-    # 4. Same claim with verified, non-speculative SubAgent receipt -> Hook allows handoff
-    t_genuine = _write_transcript(
-        tmp_path / "t_subagent_genuine.jsonl",
+    # 4. Same claim with verified, non-speculative SubAgent transcript -> Hook allows handoff
+    t_genuine = _write_brain_transcript(
+        brain_dir,
+        "conv-subagent-genuine",
         [
             {"type": "USER_INPUT", "source": "USER_EXPLICIT", "content": "Kiểm tra tính năng"},
             {
                 "type": "SYSTEM_MESSAGE",
                 "source": "SYSTEM",
-                "content": "[Message] sender=conv-qa content=Ran pytest. 10 passed. Command exited with code 0.",
+                "content": "[Message] sender=conv-qa-spec content=Ran pytest. 10 passed. Command exited with code 0.",
             },
             {
                 "type": "PLANNER_RESPONSE",

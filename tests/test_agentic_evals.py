@@ -298,6 +298,32 @@ def test_fact_grounding_missing_required_claim():
     assert "claim_02" in result["missing_claims"]
 
 
+def test_fact_grounding_rejects_ungrounded_substantive_text_with_zero_claims():
+    """Substantive output with 0 referenced claims must fail unless allow_empty_claims=True or empty."""
+    evaluator = FactGroundingEvaluator()
+    dossier = {"claims": [{"id": "claim_01", "fact": "Fact 1"}]}
+
+    res_fail = evaluator.evaluate(
+        content_or_claims="Doanh thu năm 2026 tăng 300% nhờ chiến lược mới không cần nguồn trích dẫn.",
+        dossier=dossier,
+    )
+    assert res_fail["passed"] is False
+    assert res_fail["grounding_ratio"] == 0.0
+    assert any("No grounded claims referenced" in e for e in res_fail["errors"])
+
+    res_allowed = evaluator.evaluate(
+        content_or_claims="Doanh thu năm 2026 tăng 300% nhờ chiến lược mới.",
+        dossier=dossier,
+        criteria={"allow_empty_claims": True},
+    )
+    assert res_allowed["passed"] is True
+    assert res_allowed["grounding_ratio"] == 1.0
+
+    res_empty = evaluator.evaluate(content_or_claims="", dossier=dossier)
+    assert res_empty["passed"] is True
+    assert res_empty["grounding_ratio"] == 1.0
+
+
 # ==============================================================================
 # 4. AgentEvaluatorBridge & Full EvalSets Integration Tests
 # ==============================================================================

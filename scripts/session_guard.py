@@ -7,10 +7,10 @@ Cỗ Máy Giám Sát Phiên Làm Việc & Tự Động Handoff (Session Rollover
 Giám sát dung lượng transcript và số turns để phát hiện nguy cơ quá tải context window,
 tự động kết xuất biên bản bàn giao _session-handoff.md khi chạm ngưỡng ngắt mạch.
 
-Quy Chuẩn Ngưỡng:
-- 🟢 GREEN:  <= 200 KB và <= 35 turns. Trạng thái an toàn.
-- 🟡 YELLOW: > 200 KB hoặc > 35 turns. Cảnh báo sớm, chuẩn bị hoàn tất task.
-- 🔴 RED:    > 250 KB hoặc > 40 turns. Ngắt mạch bắt buộc, kích hoạt Session Rollover.
+Quy Chuẩn Ngưỡng (đồng bộ GEMINI.md Điều 1.11):
+- 🟢 GREEN:  <= 35 turns, <= 350,000 tokens và <= 600 KB (fallback). Trạng thái an toàn.
+- 🟡 YELLOW: > 35 turns hoặc > 350,000 tokens hoặc > 600 KB. Cảnh báo sớm, khuyến nghị /compact.
+- 🔴 RED:    > 40 turns hoặc >= 550,000 tokens hoặc >= 1,000 KB. Ngắt mạch bắt buộc, kích hoạt Session Rollover.
 
 CLI:
   python scripts/session_guard.py [--check] [--auto-handoff] [--transcript PATH] [--json]
@@ -34,14 +34,17 @@ if hasattr(sys.stderr, "reconfigure"):
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-# Ngưỡng dung lượng và số turns theo quy chuẩn
-YELLOW_THRESHOLD_BYTES = 200 * 1024  # 204,800 bytes (200 KB)
+# Ngưỡng dung lượng, active_prompt_tokens và số turns theo quy chuẩn GEMINI.md Điều 1.11
+YELLOW_THRESHOLD_BYTES = 600 * 1024   # 614,400 bytes (600 KB)
 YELLOW_THRESHOLD_TURNS = 35
-RED_THRESHOLD_BYTES = 250 * 1024     # 256,000 bytes (250 KB)
+YELLOW_THRESHOLD_TOKENS = 350_000
+RED_THRESHOLD_BYTES = 1000 * 1024     # 1,024,000 bytes (1,000 KB / ~1 MB)
 RED_THRESHOLD_TURNS = 40
+RED_THRESHOLD_TOKENS = 550_000
 
 DEFAULT_OBSIDIAN_VAULT = Path(os.environ.get("OBSIDIAN_VAULT_PATH") or os.environ.get("SECOND_BRAIN_PATH") or (Path.home() / "Obsidian"))
-DEFAULT_HANDOFF_PATH = DEFAULT_OBSIDIAN_VAULT / "wiki" / "_session-handoff.md"
+DEFAULT_PROJECT_NAME = (os.environ.get("ANTIGRAVITY_PROJECT_NAME") or REPO_ROOT.name).strip() or "default"
+DEFAULT_HANDOFF_PATH = DEFAULT_OBSIDIAN_VAULT / "wiki" / "projects" / DEFAULT_PROJECT_NAME / "_session-handoff.md"
 
 
 def find_active_transcript(repo_root: Optional[Path] = None) -> Optional[Path]:
@@ -186,29 +189,42 @@ def analyze_transcript_telemetry(transcript_path: Path) -> Dict[str, Any]:
 def evaluate_session_health(
     size_bytes: int,
     turns: int,
+    active_prompt_tokens: int = 0,
 ) -> Tuple[str, str]:
-    """Đánh giá trạng thái sức khỏe phiên làm việc theo ngưỡng chuẩn.
-    
+    """Đánh giá trạng thái sức khỏe phiên làm việc theo ngưỡng chuẩn GEMINI.md Điều 1.11.
+
     Returns:
         (status, reason_message)
     """
-    if size_bytes > RED_THRESHOLD_BYTES or turns > RED_THRESHOLD_TURNS:
+    if (
+        size_bytes >= RED_THRESHOLD_BYTES
+        or turns > RED_THRESHOLD_TURNS
+        or active_prompt_tokens >= RED_THRESHOLD_TOKENS
+    ):
         reasons = []
-        if size_bytes > RED_THRESHOLD_BYTES:
+        if size_bytes >= RED_THRESHOLD_BYTES:
             reasons.append(f"Dung lượng transcript ({size_bytes / 1024:.1f} KB) vượt trần RED {RED_THRESHOLD_BYTES / 1024:.0f} KB")
         if turns > RED_THRESHOLD_TURNS:
             reasons.append(f"Số turns ({turns}) vượt trần RED {RED_THRESHOLD_TURNS} turns")
+        if active_prompt_tokens >= RED_THRESHOLD_TOKENS:
+            reasons.append(f"Active prompt tokens ({active_prompt_tokens:,}) chạm/vượt trần RED {RED_THRESHOLD_TOKENS:,} tokens")
         return "RED", "; ".join(reasons)
 
-    if size_bytes > YELLOW_THRESHOLD_BYTES or turns > YELLOW_THRESHOLD_TURNS:
+    if (
+        size_bytes > YELLOW_THRESHOLD_BYTES
+        or turns > YELLOW_THRESHOLD_TURNS
+        or active_prompt_tokens > YELLOW_THRESHOLD_TOKENS
+    ):
         reasons = []
         if size_bytes > YELLOW_THRESHOLD_BYTES:
             reasons.append(f"Dung lượng transcript ({size_bytes / 1024:.1f} KB) vượt ngưỡng YELLOW {YELLOW_THRESHOLD_BYTES / 1024:.0f} KB")
         if turns > YELLOW_THRESHOLD_TURNS:
             reasons.append(f"Số turns ({turns}) vượt ngưỡng YELLOW {YELLOW_THRESHOLD_TURNS} turns")
+        if active_prompt_tokens > YELLOW_THRESHOLD_TOKENS:
+            reasons.append(f"Active prompt tokens ({active_prompt_tokens:,}) vượt ngưỡng YELLOW {YELLOW_THRESHOLD_TOKENS:,} tokens")
         return "YELLOW", "; ".join(reasons)
 
-    return "GREEN", f"Phiên làm việc an toàn ({size_bytes / 1024:.1f} KB, {turns} turns)"
+    return "GREEN", f"Phiên làm việc an toàn ({size_bytes / 1024:.1f} KB, {turns} turns, {active_prompt_tokens:,} tokens)"
 
 
 def generate_handoff_content(
@@ -220,14 +236,16 @@ def generate_handoff_content(
     today = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     size_kb = transcript_info.get("size_bytes", 0) / 1024.0
     turns = transcript_info.get("turns", 0)
+    active_tokens = transcript_info.get("active_prompt_tokens", 0)
     transcript_path = transcript_info.get("transcript_path", "N/A")
+    project_name = str(transcript_info.get("project_name") or DEFAULT_PROJECT_NAME)
 
     content = f"""# Session Handoff [{today}]
 - **Mục tiêu**: {goal}
-- **Đã hoàn thành**: Ghi nhận toàn bộ tiến trình trước khi rollover ({size_kb:.1f} KB, {turns} turns).
+- **Đã hoàn thành**: Ghi nhận toàn bộ tiến trình trước khi rollover ({size_kb:.1f} KB, {turns} turns, {active_tokens:,} tokens).
 - **Đang xử lý**: {summary}
-- **Quyết định đã chốt**: Kích hoạt Session Rollover Gate theo GEMINI.md Điều 1.13; ngắt mạch phiên và bàn giao sang phiên mới.
-- **Các bước tiếp theo**: Khởi tạo phiên mới, nạp lại bối cảnh từ Obsidian Vault wiki/_session-handoff.md và tiếp tục nhiệm vụ.
+- **Quyết định đã chốt**: Kích hoạt Session Rollover Gate theo GEMINI.md Điều 1.11; ngắt mạch phiên và bàn giao sang phiên mới.
+- **Các bước tiếp theo**: Khởi tạo phiên mới (hoặc gõ `/compact`), nạp lại bối cảnh từ Obsidian Vault `wiki/projects/{project_name}/_session-handoff.md` và tiếp tục nhiệm vụ.
 - **File liên quan**: `{transcript_path}`
 - **Status**: active
 """
@@ -284,8 +302,13 @@ def check_session(
     size_bytes = telemetry["effective_size_bytes"]
     turns = telemetry["turns"]
     total_steps = telemetry["total_steps"]
+    active_prompt_tokens = telemetry["active_prompt_tokens"]
 
-    status, message = evaluate_session_health(size_bytes, turns)
+    status, message = evaluate_session_health(
+        size_bytes,
+        turns,
+        active_prompt_tokens=active_prompt_tokens,
+    )
 
     handoff_written = None
     if auto_handoff and status == "RED":
@@ -293,6 +316,7 @@ def check_session(
             "size_bytes": size_bytes,
             "turns": turns,
             "total_steps": total_steps,
+            "active_prompt_tokens": active_prompt_tokens,
             "transcript_path": str(resolved_path),
             "status": status,
         }
@@ -309,7 +333,7 @@ def check_session(
         "turns": turns,
         "total_steps": total_steps,
         "has_checkpoint": telemetry["has_checkpoint"],
-        "active_prompt_tokens": telemetry["active_prompt_tokens"],
+        "active_prompt_tokens": active_prompt_tokens,
         "transcript_path": str(resolved_path),
         "handoff_written": handoff_written,
     }

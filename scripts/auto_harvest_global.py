@@ -321,6 +321,68 @@ def _get_step_index(step: dict[str, Any], fallback_idx: int) -> int:
     return fallback_idx
 
 
+COMMAND_EXECUTION_TOOLS = frozenset({
+    "run_command",
+    "execute_command",
+    "shell",
+    "bash",
+    "powershell",
+    "terminal",
+})
+
+
+def _extract_tc_id(obj: dict[str, Any]) -> str:
+    return _clean_arg_val(
+        obj.get("tool_call_id")
+        or obj.get("toolCallId")
+        or obj.get("call_id")
+        or obj.get("callId")
+        or obj.get("id")
+        or ""
+    )
+
+
+def _match_pending_tool_call(
+    step: dict[str, Any],
+    pending_calls: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    """Pair a GENERIC/TOOL_RESPONSE step with its originating tool call via tool_call_id or FIFO index."""
+    if not pending_calls:
+        return None
+
+    step_call_id = _clean_arg_val(
+        step.get("tool_call_id")
+        or step.get("toolCallId")
+        or step.get("call_id")
+        or step.get("callId")
+        or ""
+    )
+    if step_call_id:
+        for entry in pending_calls:
+            if not entry["consumed"] and entry["id"] and entry["id"] == step_call_id:
+                entry["consumed"] = True
+                return entry["tc"]
+        for entry in pending_calls:
+            if entry["id"] and entry["id"] == step_call_id:
+                return entry["tc"]
+
+    step_tool_hint = _clean_arg_val(
+        step.get("tool_name") or step.get("tool") or step.get("name") or ""
+    ).rsplit(":", 1)[-1].strip().lower()
+    if step_tool_hint:
+        for entry in pending_calls:
+            if not entry["consumed"] and entry["name_low"] == step_tool_hint:
+                entry["consumed"] = True
+                return entry["tc"]
+
+    for entry in pending_calls:
+        if not entry["consumed"]:
+            entry["consumed"] = True
+            return entry["tc"]
+
+    return pending_calls[-1]["tc"] if len(pending_calls) == 1 else None
+
+
 def harvest_patterns_from_steps(
     steps: list[dict[str, Any]],
     conversation_id: str = "",
@@ -330,6 +392,7 @@ def harvest_patterns_from_steps(
     """Analyze step history and identify resolved code error patterns."""
     resolved_patterns: list[dict[str, Any]] = []
     active_errors: list[dict[str, Any]] = []
+    pending_tool_calls: list[dict[str, Any]] = []
 
     for i, step in enumerate(steps):
         eff_idx = _get_step_index(step, i)
@@ -353,17 +416,25 @@ def harvest_patterns_from_steps(
             continue
 
         if step_type == "USER_INPUT":
+            pending_tool_calls = []
             continue
 
-        # Look for code editing actions in PLANNER_RESPONSE
+        # Look for code editing actions in PLANNER_RESPONSE and track parallel tool calls in FIFO/ID order
         if step_type == "PLANNER_RESPONSE":
             tool_calls = step.get("tool_calls", [])
+            pending_tool_calls = []
             if not isinstance(tool_calls, list):
                 continue
             for tc in tool_calls:
                 if not isinstance(tc, dict):
                     continue
                 tc_name = _clean_arg_val(tc.get("name", "")).rsplit(":", 1)[-1].strip()
+                pending_tool_calls.append({
+                    "tc": tc,
+                    "id": _extract_tc_id(tc),
+                    "name_low": tc_name.lower(),
+                    "consumed": False,
+                })
                 args = _parse_args_dict(tc.get("args", {}))
                 if tc_name in (
                     "replace_file_content",
@@ -393,18 +464,15 @@ def harvest_patterns_from_steps(
 
         # Check tool execution results in GENERIC or TOOL_RESPONSE steps
         elif step_type in ("GENERIC", "TOOL_RESPONSE") or content or err_msg:
-            prev_tool_call = None
-            for p in range(i - 1, -1, -1):
-                if steps[p].get("type") == "PLANNER_RESPONSE":
-                    tcs = steps[p].get("tool_calls", [])
-                    if isinstance(tcs, list) and tcs:
-                        prev_tool_call = tcs[-1]
-                    break
+            prev_tool_call = _match_pending_tool_call(step, pending_tool_calls)
 
+            step_explicit_tool = _clean_arg_val(
+                step.get("tool_name") or step.get("tool") or step.get("name") or ""
+            ).rsplit(":", 1)[-1].strip()
             tool_name = (
                 _clean_arg_val(prev_tool_call.get("name", "")).rsplit(":", 1)[-1].strip()
                 if isinstance(prev_tool_call, dict)
-                else ""
+                else step_explicit_tool
             )
             tool_args = (
                 _parse_args_dict(prev_tool_call.get("args", {}))
@@ -413,7 +481,9 @@ def harvest_patterns_from_steps(
             )
             cmd_line = sanitize_text(_clean_arg_val(tool_args.get("CommandLine") or tool_args.get("command") or ""))
 
-            failed = is_command_failure(status, content, err_msg)
+            # Only run is_command_failure on command-execution tools (run_command/shell), NEVER on read_file
+            is_cmd_tool = tool_name.lower() in COMMAND_EXECUTION_TOOLS
+            failed = is_command_failure(status, content, err_msg) if is_cmd_tool else False
 
             if failed:
                 err_type, cause = extract_error_details(content, err_msg)
@@ -432,9 +502,9 @@ def harvest_patterns_from_steps(
                     has_explicit_exit_zero = bool(
                         re.search(r"(?:The\s+)?command exited with code\s+0\b", content, re.IGNORECASE)
                     )
-                    is_success_run_cmd = (tool_name == "run_command") or has_explicit_exit_zero
+                    is_success_run_cmd = is_cmd_tool or (not tool_name and has_explicit_exit_zero)
                     if is_success_run_cmd:
-                        verify_cmd = cmd_line if tool_name == "run_command" else ""
+                        verify_cmd = cmd_line if is_cmd_tool else ""
                         remaining_errors: list[dict[str, Any]] = []
                         for ae in active_errors:
                             if ae["fixes"]:

@@ -41,7 +41,11 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from scripts._hook_common import (  # noqa: E402
+    ANCHORED_USER_SUBAGENT_PREFIXES,
+    SUBAGENT_HEADER_MARKERS,
+    USER_REQUEST_BLOCK_RE,
     _should_defer_global_hook_to_workspace,
+    is_subagent_session,
     is_system_hook_feedback_step,
     parse_transcript_with_hydration,
     reconfigure_utf8_stdio,
@@ -70,7 +74,7 @@ ALL_HOOK_MARKERS = (
     "[ESCALATED_HARD_STOP]",
 )
 DEFAULT_MAX_RETRIES = 2
-TARGET_PYTEST_TIMEOUT = 60
+TARGET_PYTEST_TIMEOUT = 25
 FALLBACK_MAX_TEST_FILES = 25
 
 MUTATION_TOOL_NAMES = {
@@ -162,32 +166,6 @@ NON_COMMAND_TOOL_NAMES = (
         "swarm",
         "define_subagent",
     }
-)
-
-SUBAGENT_HEADER_MARKERS = (
-    "# FIXED PREFIX:",
-    "SYSTEM INVARIANTS & ROLE SPECIFICATION",
-    "You are the **",
-    "<subagent_reminder>",
-    "Role: App Builder (Maker).",
-    "Role: Content Creator (Maker).",
-)
-
-ANCHORED_USER_SUBAGENT_PREFIXES = (
-    "# FIXED PREFIX:",
-    "<subagent_reminder>",
-    "SYSTEM INVARIANTS & ROLE SPECIFICATION",
-    "Role: App Builder (Maker)",
-    "Role: Content Creator (Maker)",
-    "Role: Code Critic",
-    "Role: QA Auditor",
-    "Role: Compliance Critic",
-    "Role: Web Researcher",
-)
-
-USER_REQUEST_BLOCK_RE = re.compile(
-    r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>",
-    re.IGNORECASE | re.DOTALL,
 )
 
 BG_TASK_COMPLETION_RE = re.compile(
@@ -293,54 +271,6 @@ def _is_planner_step(step: dict[str, Any]) -> bool:
     step_type = str(step.get("type") or "")
     role = str(step.get("role") or "")
     return step_type == "PLANNER_RESPONSE" or role in ("assistant", "model")
-
-
-def is_subagent_session(
-    steps: list[dict[str, Any]],
-    payload: dict[str, Any] | None = None,
-) -> bool:
-    """Detect whether the current session belongs to an invoked SubAgent rather than Root Orchestrator."""
-    if isinstance(payload, dict):
-        if payload.get("isSubagent") or payload.get("is_subagent"):
-            return True
-        parent_id = _clean_arg_val(
-            payload.get("parentConversationId") or payload.get("parent_conversation_id")
-        )
-        if parent_id:
-            return True
-
-    if not steps:
-        return False
-
-    first_step = steps[0]
-    first_type = str(first_step.get("type") or "")
-    first_source = str(first_step.get("source") or "")
-    first_content = str(first_step.get("content") or "")
-    if (first_type == "SYSTEM_MESSAGE" or first_source == "SYSTEM") and (
-        "[Message]" in first_content and "sender=" in first_content
-    ):
-        return True
-
-    checked_user = False
-    for step in steps:
-        if _is_planner_step(step):
-            break
-        s_type = str(step.get("type") or "")
-        s_source = str(step.get("source") or "")
-        s_content = str(step.get("content") or "")
-        if s_type == "SYSTEM_MESSAGE" or s_source == "SYSTEM":
-            if any(m in s_content for m in SUBAGENT_HEADER_MARKERS):
-                return True
-        elif s_type == "USER_INPUT" or s_source == "USER_EXPLICIT":
-            if not checked_user:
-                checked_user = True
-                m_req = USER_REQUEST_BLOCK_RE.search(s_content)
-                inner_user = m_req.group(1) if m_req else s_content
-                trimmed_user = inner_user.lstrip()
-                if any(trimmed_user.startswith(pref) for pref in ANCHORED_USER_SUBAGENT_PREFIXES):
-                    return True
-
-    return False
 
 
 def _pop_matching_pending_call(
@@ -920,7 +850,8 @@ def discover_tests_for_source_mutations(
             for match in sorted(tests_dir.rglob(f"*{stem}*_test.py")):
                 _add(match)
 
-    # 4. Small workspace fallback (`<= 25` test files in `workspace_root / "tests"`)
+    # 4. Fallback for workspaces: small workspace runs all tests; large workspace (> 25 test files)
+    # ranks and selects the top 15 most relevant test files by stem/import/directory match so Check C never silently skips.
     if not discovered and tests_dir.is_dir():
         all_ws_tests = sorted(
             tp.resolve()
@@ -931,6 +862,76 @@ def discover_tests_for_source_mutations(
             for tp in all_ws_tests:
                 if tp not in discovered:
                     discovered.append(tp)
+        elif len(all_ws_tests) > fallback_max_files:
+            slow_meta_tests = {
+                "test_setup.py",
+                "test_behavioral_harness_evals.py",
+                "test_antigravity_runtime_audit.py",
+                "test_google_harness_comprehensive_audit.py",
+                "test_comprehensive_harness_and_skills_audit.py",
+                "test_redteam_harness_audit.py",
+                "test_hooks_e2e_integration.py",
+            }
+            stems: set[str] = set()
+            tokens: set[str] = set()
+            mod_refs: set[str] = set()
+            dir_names: set[str] = set()
+            for raw_src in modified_source_py_files:
+                p = Path(raw_src)
+                src_path = p.resolve() if p.is_absolute() else (workspace_root / p).resolve()
+                if not src_path.is_file():
+                    continue
+                stem = src_path.stem.lower()
+                if stem == "__init__" and src_path.parent.name:
+                    stem = src_path.parent.name.lower()
+                if stem:
+                    stems.add(stem)
+                    for tok in re.split(r"[_-]+", stem):
+                        if len(tok) >= 4:
+                            tokens.add(tok)
+                if src_path.parent.name and src_path.parent.name.lower() not in ("src", "app", "."):
+                    dir_names.add(src_path.parent.name.lower())
+                try:
+                    rel_parts = src_path.relative_to(workspace_root).with_suffix("").parts
+                    if rel_parts:
+                        mod_refs.add(".".join(rel_parts).lower())
+                except ValueError:
+                    pass
+
+            if stems or mod_refs:
+                scored: list[tuple[int, str, Path]] = []
+                for tp in all_ws_tests:
+                    if tp.name in slow_meta_tests:
+                        continue
+                    score = 0
+                    tp_stem = tp.stem.lower()
+                    if any(re.search(rf"(?:^|_){re.escape(s)}(?:_|$)", tp_stem) for s in stems):
+                        score += 10
+                    for tok in tokens:
+                        if re.search(rf"(?:^|_){re.escape(tok)}(?:_|$)", tp_stem):
+                            score += 3
+                    try:
+                        head_text = tp.read_text(encoding="utf-8", errors="ignore")[:6000].lower()
+                    except OSError:
+                        head_text = ""
+                    import_lines = "\n".join(
+                        ln for ln in head_text.splitlines() if re.match(r"^\s*(?:from|import)\s+", ln)
+                    )
+                    if import_lines:
+                        if any(re.search(rf"\b{re.escape(mr)}\b", import_lines) for mr in mod_refs):
+                            score += 12
+                        elif any(re.search(rf"\b{re.escape(s)}\b", import_lines) for s in stems):
+                            score += 8
+                    if score > 0 and dir_names:
+                        if any(re.search(rf"(?:^|_){re.escape(dn)}(?:_|$)", tp_stem) for dn in dir_names):
+                            score += 2
+                    if score > 0:
+                        scored.append((score, tp.name, tp))
+
+                scored.sort(key=lambda item: (-item[0], item[1]))
+                for _, _, tp in scored[:15]:
+                    if tp not in discovered:
+                        discovered.append(tp)
 
     return discovered
 

@@ -37,6 +37,7 @@ def test_app_workflow_auto_hook_approved(tmp_path):
     project_root.mkdir(parents=True)
     code_file = project_root / "main.py"
     code_file.write_text("print('hello')", encoding="utf-8")
+    (project_root / "test_webhook.py").write_text("def test_webhook_ac1():\n    assert True\n", encoding="utf-8")
 
     store = AppWorkflowStore(root=brain_dir)
     task_id = "test-app-approve-001"
@@ -78,7 +79,7 @@ def test_app_workflow_auto_hook_approved(tmp_path):
 
     # Persist independent Critic review and collect actual command evidence.
     store.review_code(task_id, "APPROVE", "critic-1", state["spec_sha256"],
-                      state["manifest_sha256"], "Logic and signed contracts checked. AC1 mapped to test_assertion.")
+                      state["manifest_sha256"], "Logic and signed contracts checked. AC1 mapped to test_webhook_ac1.")
     state = store.execute(task_id, "auditor-1", "cmd-1")
 
     # Audit -> APPROVE

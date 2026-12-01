@@ -959,9 +959,22 @@ class HarnessDoctor:
                     )
                 )
 
-            # 3.3 Kiểm tra tuyên bố hoàn thành cần có log exit code 0
-            # Khi kiểm tra file báo cáo, bản thân nội dung file được dùng làm execution_logs
-            claims_check = verify_execution_claims(content, execution_logs=content)
+            # 3.3 Kiểm tra tuyên bố hoàn thành cần có log thực thi exit code 0 riêng biệt (không tự chứng thực từ văn bản)
+            evidence_log_lines = [
+                line.strip()
+                for line in content.splitlines()
+                if re.search(
+                    r"(?:Command\s+exited\s+with\s+code\s+0\b"
+                    r"|\b(?:pytest|py\.test|unittest|ruff|mypy|npm|pnpm|yarn|vitest|jest|cargo|go\s+test|"
+                    r"run_pytest_windows|lint_harness_skills)\b[^\r\n]*"
+                    r"(?:exited\s+with\s+code\s+0\b|\bexit[\s_-]*code\s*(?:[:=]|==)\s*0\b|\breturncode\s*(?:[:=]|==)\s*0\b|\b[1-9]\d*\s+passed\s+in\s+[\d\.]+s)"
+                    r"|\bRan\s+[1-9]\d*\s+tests?\s+in\s+[\d\.]+s)",
+                    line,
+                    re.IGNORECASE,
+                )
+            ]
+            extracted_exec_logs = "\n".join(evidence_log_lines) if evidence_log_lines else None
+            claims_check = verify_execution_claims(content, execution_logs=extracted_exec_logs)
             unverified = claims_check.get("unverified_claims", [])
             if unverified:
                 issues.append(

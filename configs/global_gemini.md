@@ -18,3 +18,4 @@
 - **Môi trường & Bảng mã:** Hệ điều hành Windows, mã hóa ký tự UTF-8 cho toàn bộ luồng xuất nhập dữ liệu (`sys.stdout.reconfigure(encoding='utf-8')`).
 - **STDIN DevNull Guard & Stream Command Safety:** Khóa cứng `stdin=subprocess.DEVNULL` mặc định cho các tiến trình con. Khi chạy các lệnh tìm kiếm stream (`rg`, `grep`, `findstr`), BẮT BUỘC truyền Explicit Target Path cụ thể (phải có `.` hoặc đường dẫn thư mục/tệp mục tiêu), tuyệt đối không để trống đường dẫn khiến tiến trình block vô hạn trên STDIN.
 - **Zero-Polling & Dead-man's Switch:** CẤM gọi `manage_task(status)` trong loop; dừng turn đón Reactive Wakeup khi task hoàn tất.
+- **Scope Guard:** SubAgent (`<subagent_reminder>`) / worker `run_workflow` thực thi trực tiếp, CẤM gọi lồng `invoke_subagent` hay `kill_all`.
